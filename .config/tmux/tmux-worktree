@@ -182,7 +182,10 @@ open_window() { # open_window <path> <name> <agent> [setup-root]
         elif [ -x "$setup_root/.worktree-setup" ]; then
             setup=$(printf '%q' "$setup_root/.worktree-setup")
         fi
-        [ -n "$setup" ] && tmux send-keys -t "$shell_pane" "$setup" Enter
+        if [ -n "$setup" ]; then
+            tmux send-keys -t "$shell_pane" -l "$setup"
+            tmux send-keys -t "$shell_pane" Enter
+        fi
     fi
 
     if [ "$agent" != shell ]; then
@@ -239,7 +242,9 @@ cmd_new() {
             if [ -n "$win" ]; then
                 jump_to "$win"
             else
-                open_window "$existing" "$branch" "${agent:-$(pick_agent resume)}"
+                local a=${agent:-$(pick_agent resume)}
+                [ -n "$a" ] || exit 0
+                open_window "$existing" "$branch" "$a"
             fi
             return
         fi
@@ -271,7 +276,15 @@ cmd_new() {
 
     local path err
     path=$(worktree_path "$root" "$branch")
-    [ -e "$path" ] && die "path already exists: $path"
+    if [ -e "$path" ]; then
+        # branch slashes collapse to dashes, so e.g. feat/a and feat-a map here
+        local other
+        other=$(list_worktrees "$root" | awk -F'\t' -v p="$path" '$2 == p { print $1; exit }')
+        if [ -n "$other" ] && [ "$other" != "$branch" ]; then
+            die "path already exists: $path (used by branch '$other'; rename to avoid the slash/dash clash)"
+        fi
+        die "path already exists: $path"
+    fi
     mkdir -p "$(dirname "$path")" || die "cannot create $(dirname "$path")"
     case $mode in
         # --no-track: don't make origin/main the upstream of the new branch
@@ -384,9 +397,19 @@ cmd_remove() {
     local w
     for w in $(tmux list-windows -a -F '#{window_id}	#{@wt_path}' |
         awk -F'\t' -v p="$path" '$2 == p { print $1 }'); do
-        [ "$w" != "$win" ] && tmux kill-window -t "$w"
+        [ "$w" != "$win" ] && kill_worktree_window "$w"
     done
-    tmux kill-window -t "$win"
+    kill_worktree_window "$win"
+}
+
+kill_worktree_window() { # kill a window, keeping its session alive if it's the last one
+    local w=$1 sess count
+    sess=$(tmux display-message -p -t "$w" '#{session_id}')
+    count=$(tmux list-windows -t "$sess" -F '#{window_id}' | grep -c .)
+    # killing the last window in a session destroys the session and detaches the
+    # client: open a fresh shell window there first so only the tab goes away
+    [ "$count" -le 1 ] && tmux new-window -t "$sess"
+    tmux kill-window -t "$w"
 }
 
 case $1 in
