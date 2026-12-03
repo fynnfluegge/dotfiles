@@ -15,7 +15,9 @@
 # Optional files in the repo root:
 #   .worktreeinclude  gitignored files to copy into new worktrees, one git pathspec
 #                     per line, e.g. "apps/web/.env*" (default when missing: .env*)
-#   .worktree-setup   executable, run in the new window's shell pane (e.g. pnpm install)
+#   .worktree-setup   executable, run in the new window's shell pane (e.g. pnpm install).
+#                     $TMUX_WT_MAIN is set to the main checkout, so it can share deps:
+#                       ln -s "$TMUX_WT_MAIN/node_modules" node_modules
 #
 # Environment:
 #   TMUX_WT_ROOT    put worktrees in $TMUX_WT_ROOT/<repo>/<branch> instead
@@ -175,7 +177,9 @@ open_window() { # open_window <path> <name> <agent> [setup-root]
     tmux set-option -w -t "$win" @wt_path "$path"
     shell_pane=$(tmux split-window -h -d -l 35% -t "$agent_pane" -c "$path" -P -F '#{pane_id}')
 
-    # .worktree-setup: committed in the worktree, or kept untracked in the main checkout
+    # .worktree-setup: committed in the worktree, or kept untracked in the main checkout.
+    # TMUX_WT_MAIN points at the main checkout so setup can e.g. symlink node_modules:
+    #   ln -s "$TMUX_WT_MAIN/node_modules" node_modules
     if [ -n "$setup_root" ]; then
         if [ -x "$path/.worktree-setup" ]; then
             setup="./.worktree-setup"
@@ -183,7 +187,7 @@ open_window() { # open_window <path> <name> <agent> [setup-root]
             setup=$(printf '%q' "$setup_root/.worktree-setup")
         fi
         if [ -n "$setup" ]; then
-            tmux send-keys -t "$shell_pane" -l "$setup"
+            tmux send-keys -t "$shell_pane" -l "TMUX_WT_MAIN=$(printf '%q' "$setup_root") $setup"
             tmux send-keys -t "$shell_pane" Enter
         fi
     fi
@@ -214,18 +218,22 @@ cmd_new() {
 
     if [ -z "$branch" ]; then
         interactive=1
-        local out rc key sel
+        local out rc key query sel
         out=$(list_branches "$root" | pick "󰘬 Branch:" \
-            "Type a new name, or pick a branch · ctrl-n: new branch from typed text" \
+            "Enter: highlighted branch (or typed name if none match) · ctrl-n: new branch from typed text" \
             --print-query --expect=ctrl-n)
         rc=$?
         [ $rc -eq 130 ] && exit 0
+        query=$(sed -n 1p <<<"$out")
         key=$(sed -n 2p <<<"$out")
         sel=$(sed -n 3p <<<"$out")
-        if [ "$key" = ctrl-n ] || [ -z "$sel" ]; then
-            branch=$(sed -n 1p <<<"$out")
+        # ctrl-n: always a new branch from the typed text. Plain Enter: the branch
+        # highlighted after cycling the fuzzy matches, or the typed text when the
+        # query matched nothing (sel is empty).
+        if [ "$key" = ctrl-n ]; then
+            branch=$query
         else
-            branch=$sel
+            branch=${sel:-$query}
         fi
         [ -n "$branch" ] || exit 0
     fi
@@ -377,29 +385,46 @@ cmd_remove() {
         [[ $ans == [yY] ]] || exit 0
     fi
 
-    cd "$root" || exit 1
-    local force=() err msg
-    [ "$dirty" -gt 0 ] && force=(--force)
-    err=$(git worktree remove "${force[@]}" "$path" 2>&1) || die "$(tail -1 <<<"$err")"
-    msg="removed worktree ${branch:-$path}"
-    if [ -n "$branch" ]; then
-        # -d refuses unmerged branches, so no commits are lost
-        if git branch -d "$branch" >/dev/null 2>&1; then
-            msg="$msg and branch"
-        else
-            msg="$msg (branch kept: not merged, delete with git branch -D $branch)"
-        fi
-    fi
-    git worktree prune
-    tmux display-message "$msg" 2>/dev/null
-
-    # close windows of this worktree last: this popup sits on top of one of them
+    # Close the window(s) first for instant feedback, then remove the worktree in
+    # the background: "git worktree remove" can take a second or two on big repos,
+    # and there's no reason to stare at the dying window while it runs.
     local w
     for w in $(tmux list-windows -a -F '#{window_id}	#{@wt_path}' |
         awk -F'\t' -v p="$path" '$2 == p { print $1 }'); do
         [ "$w" != "$win" ] && kill_worktree_window "$w"
     done
+
+    # Hand the removal to tmux (run-shell -b) so it outlives this popup, which
+    # closes the instant the window below it is killed.
+    local force=""
+    [ "$dirty" -gt 0 ] && force="--force"
+    tmux run-shell -b "$(printf '%q' "$SELF") _do_remove $(printf '%q' "$root") $(printf '%q' "$path") $(printf '%q' "$branch") $force"
+
     kill_worktree_window "$win"
+}
+
+cmd_do_remove() { # background worker: cmd_do_remove <root> <path> <branch> [--force]
+    local root=$1 path=$2 branch=$3 force=$4 err msg
+    local fargs=()
+    [ "$force" = --force ] && fargs=(--force)
+    if ! err=$(git -C "$root" worktree remove "${fargs[@]}" "$path" 2>&1); then
+        tmux display-message "tmux-worktree: $(tail -1 <<<"$err")" 2>/dev/null
+        return 1
+    fi
+    msg="removed worktree ${branch:-$path}"
+    if [ -n "$branch" ]; then
+        # -d refuses unmerged branches, so no commits are lost
+        if git -C "$root" branch -d "$branch" >/dev/null 2>&1; then
+            msg="$msg and branch"
+        else
+            msg="$msg (branch kept: not merged, delete with git branch -D $branch)"
+        fi
+    fi
+    git -C "$root" worktree prune
+    # drop the <repo>.worktrees parent if this was the last worktree in it
+    # (rmdir is a no-op when the dir still has siblings)
+    rmdir "$(dirname "$path")" 2>/dev/null
+    tmux display-message "$msg" 2>/dev/null
 }
 
 kill_worktree_window() { # kill a window, keeping its session alive if it's the last one
@@ -417,5 +442,6 @@ case $1 in
     switch) shift; cmd_switch "$@" ;;
     remove) shift; cmd_remove "$@" ;;
     _preview) shift; cmd_preview "$@" ;;
+    _do_remove) shift; cmd_do_remove "$@" ;;
     *) sed -n '3,9p' "$SELF" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac
