@@ -3,9 +3,12 @@
 # tmux-worktree - one tmux window per git worktree, for running coding agents in parallel
 #
 # Usage:
-#   tmux-worktree new [branch] [--base <ref>] [--agent <cmd>]   create worktree + window (prefix + W)
-#   tmux-worktree switch                                         jump to a worktree's window (prefix + g)
-#   tmux-worktree remove [-y]                                    close window + remove worktree (prefix + X)
+#   tmux-worktree new [branch] [--base <ref>] [--agent <cmd>] [--prompt]
+#                                                   create worktree + window (prefix + w)
+#                                   --prompt: also ask for a prompt to hand the agent,
+#                                   passed as a CLI arg, e.g. claude 'fix the bug' (prefix + W)
+#   tmux-worktree switch                             jump to a worktree's window (prefix + g)
+#   tmux-worktree remove [-y]                        close window + remove worktree (prefix + X)
 #
 # Without arguments every command asks interactively (fzf), so it works in a popup.
 #
@@ -182,8 +185,8 @@ pick_agent() { # pick_agent [resume] -> agent command, or "shell"
     printf '%s\n' "${choices[@]}" | pick "󰚩 Agent:" "What to start in the window (left pane)"
 }
 
-open_window() { # open_window <path> <name> <agent> [setup-root]
-    local path=$1 name=$2 agent=$3 setup_root=$4 win agent_pane shell_pane setup
+open_window() { # open_window <path> <name> <agent> [setup-root] [prompt]
+    local path=$1 name=$2 agent=$3 setup_root=$4 prompt=$5 win agent_pane shell_pane setup
     read -r win agent_pane < <(tmux new-window -P -F '#{window_id} #{pane_id}' -n "$name" -c "$path")
     [ -n "$win" ] || die "could not create a tmux window (not inside tmux?)"
     tmux set-option -w -t "$win" @wt_path "$path"
@@ -205,6 +208,8 @@ open_window() { # open_window <path> <name> <agent> [setup-root]
     fi
 
     if [ "$agent" != shell ]; then
+        # append the prompt as a shell-quoted CLI arg: `claude 'fix the bug'`
+        [ -n "$prompt" ] && agent="$agent $(printf '%q' "$prompt")"
         tmux send-keys -t "$agent_pane" -l "$agent"
         tmux send-keys -t "$agent_pane" Enter
     fi
@@ -214,11 +219,12 @@ open_window() { # open_window <path> <name> <agent> [setup-root]
 # --- commands ----------------------------------------------------------------
 
 cmd_new() {
-    local branch="" base="" agent="" interactive=""
+    local branch="" base="" agent="" interactive="" ask_prompt="" prompt=""
     while [ $# -gt 0 ]; do
         case $1 in
             --base) base=$2; shift 2 ;;
             --agent) agent=$2; shift 2 ;;
+            --prompt) ask_prompt=1; shift ;;
             -*) die "unknown option: $1" ;;
             *) branch=$1; shift ;;
         esac
@@ -294,6 +300,13 @@ cmd_new() {
         [ -n "$agent" ] || exit 0
     fi
 
+    # --prompt: ask for an initial prompt to hand the agent (skipped for "shell").
+    # Read inside the popup; a tmux command-prompt would open behind it.
+    if [ -n "$ask_prompt" ] && [ "$agent" != shell ]; then
+        printf '\033[38;2;148;226;213m󰭻 Prompt for %s\033[0m (empty = just open)\n' "${agent%% *}"
+        read -e -r -p "> " prompt
+    fi
+
     local path err
     path=$(worktree_path "$root" "$branch")
     if [ -e "$path" ]; then
@@ -315,7 +328,7 @@ cmd_new() {
     [ $? -eq 0 ] || die "$(tail -1 <<<"$err")"
 
     copy_includes "$root" "$path"
-    open_window "$path" "$branch" "$agent" "$root"
+    open_window "$path" "$branch" "$agent" "$root" "$prompt"
 }
 
 cmd_switch() {
@@ -378,25 +391,40 @@ cmd_remove() {
     [ "$path" != "$root" ] || die "refusing to remove the main worktree: $root"
     branch=$(git -C "$path" symbolic-ref -q --short HEAD)
 
-    # commits that would be lost: not on any remote and not on another local branch
-    local dirty lost
-    dirty=$(git -C "$path" status --porcelain | wc -l | tr -d ' ')
-    if [ -n "$branch" ]; then
-        lost=$(git -C "$path" rev-list --count HEAD --not --remotes --exclude="$branch" --branches)
-    else
-        lost=$(git -C "$path" rev-list --count HEAD --not --remotes --branches)
-    fi
+    # The dirty/lost scan (git status + rev-list) can be slow on a big repo with a
+    # cold cache, so run it in the background and let the prompt appear instantly.
+    # The warning prints as soon as the scan finishes (usually during your read),
+    # and we always have the result before the actual removal decides on --force.
+    local checkfile; checkfile=$(mktemp "${TMPDIR:-/tmp}/wt-check.XXXXXX")
+    {
+        local d l
+        d=$(git -C "$path" status --porcelain | wc -l | tr -d ' ')
+        if [ -n "$branch" ]; then
+            l=$(git -C "$path" rev-list --count HEAD --not --remotes --exclude="$branch" --branches)
+        else
+            l=$(git -C "$path" rev-list --count HEAD --not --remotes --branches)
+        fi
+        printf '%s %s\n' "$d" "$l" >"$checkfile"
+        [ "$d" -gt 0 ] && printf '\n  ⚠ %s uncommitted change(s) will be DELETED' "$d"
+        [ "$l" -gt 0 ] && printf '\n  ⚠ %s commit(s) exist only on this branch (branch is kept unless merged)' "$l"
+    } &
+    local checkpid=$!
 
     echo "Remove worktree ${branch:-(detached HEAD)}"
     echo "  $path"
-    [ "$dirty" -gt 0 ] && echo "  ⚠ $dirty uncommitted change(s) will be DELETED"
-    [ "$lost" -gt 0 ] && echo "  ⚠ $lost commit(s) exist only on this branch (branch is kept unless merged)"
+
     if [ -z "$yes" ]; then
         local ans
         read -r -n1 -p "Close window and remove worktree? [y/N] " ans
         echo
-        [[ $ans == [yY] ]] || exit 0
+        [[ $ans == [yY] ]] || { kill "$checkpid" 2>/dev/null; rm -f "$checkfile"; exit 0; }
     fi
+
+    # result needed for --force; wait if the scan is still running
+    wait "$checkpid" 2>/dev/null
+    local dirty=0 lost=0
+    read -r dirty lost < "$checkfile" 2>/dev/null
+    rm -f "$checkfile"
 
     # Close the window(s) first for instant feedback, then remove the worktree in
     # the background: "git worktree remove" can take a second or two on big repos,
@@ -410,7 +438,7 @@ cmd_remove() {
     # Hand the removal to tmux (run-shell -b) so it outlives this popup, which
     # closes the instant the window below it is killed.
     local force=""
-    [ "$dirty" -gt 0 ] && force="--force"
+    [ "${dirty:-0}" -gt 0 ] && force="--force"
     tmux run-shell -b "$(printf '%q' "$SELF") _do_remove $(printf '%q' "$root") $(printf '%q' "$path") $(printf '%q' "$branch") $force"
 
     kill_worktree_window "$win"
