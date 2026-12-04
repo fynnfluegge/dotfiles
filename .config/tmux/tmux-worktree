@@ -25,7 +25,16 @@
 #   TMUX_WT_AGENT   always start this agent and skip the picker ("shell" = none)
 
 SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
-FZF_COLORS="border:#89b4fa,header:#cba6f7,prompt:#f38ba8"
+# turquoise accent (#94e2d5) on the border, pointer, matches and marker;
+# Catppuccin mauve header / pink prompt kept for contrast
+WT_ACCENT="#94e2d5"
+FZF_COLORS="border:$WT_ACCENT,label:$WT_ACCENT,\
+header:#cba6f7,prompt:#f38ba8,\
+pointer:$WT_ACCENT,marker:$WT_ACCENT,\
+hl:$WT_ACCENT,hl+:$WT_ACCENT,\
+fg+:#cdd6f4,bg+:#313244,gutter:-1,\
+preview-border:$WT_ACCENT,preview-label:$WT_ACCENT,\
+info:#6c7086,spinner:$WT_ACCENT"
 
 die() {
     echo "tmux-worktree: $*" >&2
@@ -37,7 +46,10 @@ die() {
 pick() { # pick <prompt> <header> [fzf args...] < choices
     local prompt=$1 header=$2
     shift 2
-    fzf --height=100% --layout=reverse --border=rounded --no-info \
+    # no fzf --border: the tmux popup box already draws the green frame (avoids a
+    # double border). preview keeps its own rounded border as an inner divider.
+    fzf --height=100% --layout=reverse --no-info \
+        --pointer='▌' \
         --prompt="$prompt " --header="$header" --color="$FZF_COLORS" "$@"
 }
 
@@ -315,9 +327,10 @@ cmd_switch() {
     sel=$(list_worktrees "$root" | while IFS=$'\t' read -r branch path; do
         if [ -n "$(window_for "$path")" ]; then mark="●"; else mark="○"; fi
         printf '%s %s\t%s\n' "$mark" "$branch" "$path"
-    done | pick "󰙅 Worktree:" "● has a window · ENTER: go there (opens a window if needed)" \
+    done | pick "󰙅 Worktree:" "● has a window · enter: jump there (opens one if needed)" \
         --delimiter=$'\t' --with-nth=1 \
-        --preview="$(printf '%q' "$SELF") _preview {2}" --preview-window=right:60%:wrap)
+        --preview="$(printf '%q' "$SELF") _preview {2}" \
+        --preview-window=right:60%:wrap:border-rounded)
     [ -n "$sel" ] || exit 0
 
     path=${sel#*$'\t'}
@@ -337,17 +350,17 @@ cmd_switch() {
 
 cmd_preview() { # fzf preview for cmd_switch
     local path=$1 win pane
-    echo "$path"
-    echo
+    local g=$'\033[38;2;148;226;213m' d=$'\033[2m' r=$'\033[0m'  # turquoise, dim, reset
+    printf '%s %s%s\n\n' "$g" "$path" "$r"
+    printf '%s── status ──%s\n' "$g" "$r"
     git -C "$path" -c color.status=always status -sb | head -15
-    echo
+    printf '\n%s── recent commits ──%s\n' "$g" "$r"
     git -C "$path" log --oneline --color=always -5
     win=$(window_for "$path")
     if [ -n "$win" ]; then
         pane=$(tmux list-panes -t "$win" -F '#{pane_id}' | head -1)
-        echo
-        echo "── $(tmux display-message -p -t "$win" '#{session_name}:#{window_index} #{window_name}') ──"
-        tmux capture-pane -p -J -t "$pane" | grep -v '^[[:space:]]*$' | tail -25
+        printf '\n%s── live · %s%s\n' "$g" "$(tmux display-message -p -t "$win" '#{session_name}:#{window_index} #{window_name}')" " ──$r"
+        tmux capture-pane -p -J -t "$pane" | grep -v '^[[:space:]]*$' | tail -25 | sed "s/^/$d/;s/\$/$r/"
     fi
 }
 
