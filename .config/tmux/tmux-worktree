@@ -1,0 +1,488 @@
+#!/usr/bin/env bash
+
+# tmux-worktree - one tmux window per git worktree, for running coding agents in parallel
+#
+# Usage:
+#   tmux-worktree new [branch] [--base <ref>] [--agent <cmd>] [--prompt]
+#                                                   create worktree + window (prefix + w)
+#                                   --prompt: also ask for a prompt to hand the agent,
+#                                   passed as a CLI arg, e.g. claude 'fix the bug' (prefix + W)
+#   tmux-worktree switch                             jump to a worktree's window (prefix + g)
+#   tmux-worktree remove [-y]                        close window + remove worktree (prefix + X)
+#
+# Without arguments every command asks interactively (fzf), so it works in a popup.
+#
+# Worktrees are created next to the repo, in <repo>.worktrees/<branch>
+# (branch slashes become dashes). New branches start from origin's default branch.
+#
+# Optional files in the repo root:
+#   .worktreeinclude  gitignored files to copy into new worktrees, one git pathspec
+#                     per line, e.g. "apps/web/.env*" (default when missing: .env*)
+#   .worktree-setup   executable, run in the new window's shell pane (e.g. pnpm install).
+#                     $TMUX_WT_MAIN is set to the main checkout, so it can share deps:
+#                       ln -s "$TMUX_WT_MAIN/node_modules" node_modules
+#
+# Environment:
+#   TMUX_WT_ROOT    put worktrees in $TMUX_WT_ROOT/<repo>/<branch> instead
+#   TMUX_WT_AGENTS  comma-separated agent commands to offer (default: claude,codex)
+#   TMUX_WT_AGENT   always start this agent and skip the picker ("shell" = none)
+
+SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
+# turquoise accent (#94e2d5) on the border, pointer, matches and marker;
+# Catppuccin mauve header / pink prompt kept for contrast
+WT_ACCENT="#94e2d5"
+FZF_COLORS="border:$WT_ACCENT,label:$WT_ACCENT,\
+header:#cba6f7,prompt:#f38ba8,\
+pointer:$WT_ACCENT,marker:$WT_ACCENT,\
+hl:$WT_ACCENT,hl+:$WT_ACCENT,\
+fg+:#cdd6f4,bg+:#313244,gutter:-1,\
+preview-border:$WT_ACCENT,preview-label:$WT_ACCENT,\
+info:#6c7086,spinner:$WT_ACCENT"
+
+die() {
+    echo "tmux-worktree: $*" >&2
+    # a popup closes on exit, so also show the error in the status line
+    tmux display-message "tmux-worktree: $*" 2>/dev/null
+    exit 1
+}
+
+pick() { # pick <prompt> <header> [fzf args...] < choices
+    local prompt=$1 header=$2
+    shift 2
+    # no fzf --border: the tmux popup box already draws the green frame (avoids a
+    # double border). preview keeps its own rounded border as an inner divider.
+    fzf --height=100% --layout=reverse --no-info \
+        --pointer='▌' \
+        --prompt="$prompt " --header="$header" --color="$FZF_COLORS" "$@"
+}
+
+# --- git helpers -------------------------------------------------------------
+
+main_worktree() { # main worktree of the repo containing $1
+    git -C "$1" worktree list --porcelain 2>/dev/null | sed -n '1s/^worktree //p'
+}
+
+worktree_path() { # worktree_path <main-worktree> <branch>
+    local root=$1 parent
+    if [ -n "$TMUX_WT_ROOT" ]; then
+        parent="$TMUX_WT_ROOT/$(basename "$root")"
+    else
+        parent="$(dirname "$root")/$(basename "$root").worktrees"
+    fi
+    echo "$parent/${2//\//-}"
+}
+
+default_base() { # origin's default branch, else local main/master, else HEAD
+    local ref
+    if ref=$(git -C "$1" symbolic-ref -q --short refs/remotes/origin/HEAD); then
+        echo "$ref"
+        return
+    fi
+    for ref in main master; do
+        if git -C "$1" show-ref -q --verify "refs/heads/$ref"; then
+            echo "$ref"
+            return
+        fi
+    done
+    echo HEAD
+}
+
+list_branches() { # local branches, then remote branches without a local copy
+    local root=$1
+    git -C "$root" for-each-ref --sort=-committerdate --format='%(refname:short)' refs/heads
+    # "origin/HEAD" shortens to "origin", hence the slash check
+    awk 'NR == FNR { local[$0] = 1; next }
+         /\// && !/\/HEAD$/ { b = $0; sub(/^[^\/]*\//, "", b); if (!(b in local)) print }' \
+        <(git -C "$root" for-each-ref --format='%(refname:short)' refs/heads) \
+        <(git -C "$root" for-each-ref --sort=-committerdate --format='%(refname:short)' refs/remotes)
+}
+
+remote_branch() { # prints "<remote>/<branch>" if some remote has <branch>
+    local r
+    for r in $(git -C "$1" remote); do
+        if git -C "$1" show-ref -q --verify "refs/remotes/$r/$2"; then
+            echo "$r/$2"
+            return 0
+        fi
+    done
+    return 1
+}
+
+list_worktrees() { # "<branch>\t<path>" per worktree
+    git -C "$1" worktree list --porcelain | awk '
+        /^worktree / { p = substr($0, 10); b = "(detached)" }
+        /^branch /   { b = substr($0, 8); sub(/^refs\/heads\//, "", b) }
+        /^bare$/     { p = "" }
+        /^$/         { if (p != "") print b "\t" p; p = "" }
+        END          { if (p != "") print b "\t" p }'
+}
+
+worktree_of_branch() { # path of the worktree that has <branch> checked out
+    list_worktrees "$1" | awk -F'\t' -v b="$2" '$1 == b { print $2; exit }'
+}
+
+copy_includes() { # copy gitignored files (.worktreeinclude, default .env*) into a new worktree
+    local root=$1 dest=$2 line f n=0
+    local specs=()
+    if [ -f "$root/.worktreeinclude" ]; then
+        while IFS= read -r line || [ -n "$line" ]; do
+            case $line in '' | \#*) continue ;; esac
+            specs+=("$line")
+        done <"$root/.worktreeinclude"
+    else
+        specs=('.env*')
+    fi
+    [ ${#specs[@]} -gt 0 ] || return 0
+
+    while IFS= read -r -d '' f; do
+        [ -e "$dest/$f" ] && continue
+        mkdir -p "$dest/$(dirname "$f")" && cp -p "$root/$f" "$dest/$f" && n=$((n + 1))
+    done < <(git -C "$root" ls-files -z --others --ignored --exclude-standard -- "${specs[@]}")
+    [ $n -gt 0 ] && echo "copied $n ignored file(s) from $root"
+    return 0
+}
+
+# --- tmux helpers ------------------------------------------------------------
+
+window_for() { # id of a window showing worktree <path>: tagged, then exact cwd, then subdir
+    local path=$1 win
+    win=$(tmux list-windows -a -F '#{window_id}	#{@wt_path}' 2>/dev/null |
+        awk -F'\t' -v p="$path" '$2 == p { print $1; exit }')
+    [ -n "$win" ] || win=$(tmux list-panes -a -F '#{window_id}	#{pane_current_path}' 2>/dev/null |
+        awk -F'\t' -v p="$path" '$2 == p { print $1; exit }')
+    [ -n "$win" ] || win=$(tmux list-panes -a -F '#{window_id}	#{pane_current_path}' 2>/dev/null |
+        awk -F'\t' -v p="$path/" 'index($2, p) == 1 { print $1; exit }')
+    echo "$win"
+}
+
+jump_to() { # select a window, switching session if needed
+    local sess
+    sess=$(tmux display-message -p -t "$1" '#{session_id}')
+    tmux select-window -t "$1"
+    tmux switch-client -t "$sess" 2>/dev/null
+    return 0
+}
+
+pick_agent() { # pick_agent [resume] -> agent command, or "shell"
+    if [ -n "$TMUX_WT_AGENT" ]; then
+        echo "$TMUX_WT_AGENT"
+        return
+    fi
+    local a choices=()
+    local IFS=,
+    for a in ${TMUX_WT_AGENTS:-claude,codex}; do
+        command -v "${a%% *}" >/dev/null 2>&1 || continue
+        if [ "$1" = resume ]; then
+            case $a in
+                claude) choices+=("claude --continue") ;;
+                codex) choices+=("codex resume --last") ;;
+            esac
+        fi
+        choices+=("$a")
+    done
+    unset IFS
+    choices+=(shell)
+    printf '%s\n' "${choices[@]}" | pick "󰚩 Agent:" "What to start in the window (left pane)"
+}
+
+open_window() { # open_window <path> <name> <agent> [setup-root] [prompt]
+    local path=$1 name=$2 agent=$3 setup_root=$4 prompt=$5 win agent_pane shell_pane setup
+    read -r win agent_pane < <(tmux new-window -P -F '#{window_id} #{pane_id}' -n "$name" -c "$path")
+    [ -n "$win" ] || die "could not create a tmux window (not inside tmux?)"
+    tmux set-option -w -t "$win" @wt_path "$path"
+    shell_pane=$(tmux split-window -h -d -l 35% -t "$agent_pane" -c "$path" -P -F '#{pane_id}')
+
+    # .worktree-setup: committed in the worktree, or kept untracked in the main checkout.
+    # TMUX_WT_MAIN points at the main checkout so setup can e.g. symlink node_modules:
+    #   ln -s "$TMUX_WT_MAIN/node_modules" node_modules
+    if [ -n "$setup_root" ]; then
+        if [ -x "$path/.worktree-setup" ]; then
+            setup="./.worktree-setup"
+        elif [ -x "$setup_root/.worktree-setup" ]; then
+            setup=$(printf '%q' "$setup_root/.worktree-setup")
+        fi
+        if [ -n "$setup" ]; then
+            tmux send-keys -t "$shell_pane" -l "TMUX_WT_MAIN=$(printf '%q' "$setup_root") $setup"
+            tmux send-keys -t "$shell_pane" Enter
+        fi
+    fi
+
+    if [ "$agent" != shell ]; then
+        # append the prompt as a shell-quoted CLI arg: `claude 'fix the bug'`
+        [ -n "$prompt" ] && agent="$agent $(printf '%q' "$prompt")"
+        tmux send-keys -t "$agent_pane" -l "$agent"
+        tmux send-keys -t "$agent_pane" Enter
+    fi
+    tmux select-pane -t "$agent_pane"
+}
+
+# --- commands ----------------------------------------------------------------
+
+cmd_new() {
+    local branch="" base="" agent="" interactive="" ask_prompt="" prompt=""
+    while [ $# -gt 0 ]; do
+        case $1 in
+            --base) base=$2; shift 2 ;;
+            --agent) agent=$2; shift 2 ;;
+            --prompt) ask_prompt=1; shift ;;
+            -*) die "unknown option: $1" ;;
+            *) branch=$1; shift ;;
+        esac
+    done
+
+    local root
+    root=$(main_worktree "$PWD")
+    [ -n "$root" ] || die "not inside a git repository: $PWD"
+
+    if [ -z "$branch" ]; then
+        interactive=1
+        local out rc key query sel
+        out=$(list_branches "$root" | pick "󰘬 Branch:" \
+            "Enter: highlighted branch (or typed name if none match) · ctrl-n: new branch from typed text" \
+            --print-query --expect=ctrl-n)
+        rc=$?
+        [ $rc -eq 130 ] && exit 0
+        query=$(sed -n 1p <<<"$out")
+        key=$(sed -n 2p <<<"$out")
+        sel=$(sed -n 3p <<<"$out")
+        # ctrl-n: always a new branch from the typed text. Plain Enter: the branch
+        # highlighted after cycling the fuzzy matches, or the typed text when the
+        # query matched nothing (sel is empty).
+        if [ "$key" = ctrl-n ]; then
+            branch=$query
+        else
+            branch=${sel:-$query}
+        fi
+        [ -n "$branch" ] || exit 0
+    fi
+
+    # existing local branch, remote branch, or new branch?
+    local mode existing rref
+    if git -C "$root" show-ref -q --verify "refs/heads/$branch"; then
+        mode=local
+        existing=$(worktree_of_branch "$root" "$branch")
+        if [ -n "$existing" ]; then
+            # already checked out somewhere: go there instead of failing
+            local win
+            win=$(window_for "$existing")
+            if [ -n "$win" ]; then
+                jump_to "$win"
+            else
+                local a=${agent:-$(pick_agent resume)}
+                [ -n "$a" ] || exit 0
+                open_window "$existing" "$branch" "$a"
+            fi
+            return
+        fi
+    elif git -C "$root" show-ref -q --verify "refs/remotes/$branch"; then
+        mode=remote # picked "origin/foo" from the list
+        rref=$branch
+        branch=${branch#*/}
+    elif rref=$(remote_branch "$root" "$branch"); then
+        mode=remote # typed "foo" and origin/foo exists
+    else
+        mode=new
+        git check-ref-format --branch "$branch" >/dev/null 2>&1 || die "invalid branch name: $branch"
+        if [ -z "$base" ]; then
+            base=$(default_base "$root")
+            if [ -n "$interactive" ]; then
+                local here
+                here=$(git -C "$PWD" symbolic-ref -q --short HEAD)
+                base=$({ echo "$base"; [ -n "$here" ] && echo "$here"; list_branches "$root"; } |
+                    awk '!seen[$0]++' | pick "󰘬 Base:" "New branch '$branch' starts from")
+                [ -n "$base" ] || exit 0
+            fi
+        fi
+    fi
+
+    if [ -z "$agent" ]; then
+        agent=$(pick_agent)
+        [ -n "$agent" ] || exit 0
+    fi
+
+    # --prompt: ask for an initial prompt to hand the agent (skipped for "shell").
+    # Read inside the popup; a tmux command-prompt would open behind it.
+    if [ -n "$ask_prompt" ] && [ "$agent" != shell ]; then
+        printf '\033[38;2;148;226;213m󰭻 Prompt for %s\033[0m (empty = just open)\n' "${agent%% *}"
+        read -e -r -p "> " prompt
+    fi
+
+    local path err
+    path=$(worktree_path "$root" "$branch")
+    if [ -e "$path" ]; then
+        # branch slashes collapse to dashes, so e.g. feat/a and feat-a map here
+        local other
+        other=$(list_worktrees "$root" | awk -F'\t' -v p="$path" '$2 == p { print $1; exit }')
+        if [ -n "$other" ] && [ "$other" != "$branch" ]; then
+            die "path already exists: $path (used by branch '$other'; rename to avoid the slash/dash clash)"
+        fi
+        die "path already exists: $path"
+    fi
+    mkdir -p "$(dirname "$path")" || die "cannot create $(dirname "$path")"
+    case $mode in
+        # --no-track: don't make origin/main the upstream of the new branch
+        new) err=$(git -C "$root" worktree add --no-track -b "$branch" "$path" "$base" 2>&1) ;;
+        remote) err=$(git -C "$root" worktree add --track -b "$branch" "$path" "$rref" 2>&1) ;;
+        local) err=$(git -C "$root" worktree add "$path" "$branch" 2>&1) ;;
+    esac
+    [ $? -eq 0 ] || die "$(tail -1 <<<"$err")"
+
+    copy_includes "$root" "$path"
+    open_window "$path" "$branch" "$agent" "$root" "$prompt"
+}
+
+cmd_switch() {
+    local root
+    root=$(main_worktree "$PWD")
+    [ -n "$root" ] || die "not inside a git repository: $PWD"
+
+    local branch path mark sel
+    sel=$(list_worktrees "$root" | while IFS=$'\t' read -r branch path; do
+        if [ -n "$(window_for "$path")" ]; then mark="●"; else mark="○"; fi
+        printf '%s %s\t%s\n' "$mark" "$branch" "$path"
+    done | pick "󰙅 Worktree:" "● has a window · enter: jump there (opens one if needed)" \
+        --delimiter=$'\t' --with-nth=1 \
+        --preview="$(printf '%q' "$SELF") _preview {2}" \
+        --preview-window=right:60%:wrap:border-rounded)
+    [ -n "$sel" ] || exit 0
+
+    path=${sel#*$'\t'}
+    branch=${sel%%$'\t'*}
+    branch=${branch#* }
+    local win
+    win=$(window_for "$path")
+    if [ -n "$win" ]; then
+        jump_to "$win"
+    else
+        local agent
+        agent=$(pick_agent resume)
+        [ -n "$agent" ] || exit 0
+        open_window "$path" "$branch" "$agent"
+    fi
+}
+
+cmd_preview() { # fzf preview for cmd_switch
+    local path=$1 win pane
+    local g=$'\033[38;2;148;226;213m' d=$'\033[2m' r=$'\033[0m'  # turquoise, dim, reset
+    printf '%s %s%s\n\n' "$g" "$path" "$r"
+    printf '%s── status ──%s\n' "$g" "$r"
+    git -C "$path" -c color.status=always status -sb | head -15
+    printf '\n%s── recent commits ──%s\n' "$g" "$r"
+    git -C "$path" log --oneline --color=always -5
+    win=$(window_for "$path")
+    if [ -n "$win" ]; then
+        pane=$(tmux list-panes -t "$win" -F '#{pane_id}' | head -1)
+        printf '\n%s── live · %s%s\n' "$g" "$(tmux display-message -p -t "$win" '#{session_name}:#{window_index} #{window_name}')" " ──$r"
+        tmux capture-pane -p -J -t "$pane" | grep -v '^[[:space:]]*$' | tail -25 | sed "s/^/$d/;s/\$/$r/"
+    fi
+}
+
+cmd_remove() {
+    local yes=""
+    [ "$1" = -y ] && yes=1
+
+    local win path root branch
+    win=$(tmux display-message -p '#{window_id}')
+    path=$(tmux show-options -wqv -t "$win" @wt_path)
+    [ -n "$path" ] || path=$(git -C "$PWD" rev-parse --show-toplevel 2>/dev/null)
+    [ -n "$path" ] || die "this window is not in a git worktree"
+    [ -d "$path" ] || die "worktree is gone: $path (run git worktree prune)"
+    root=$(main_worktree "$path")
+    [ "$path" != "$root" ] || die "refusing to remove the main worktree: $root"
+    branch=$(git -C "$path" symbolic-ref -q --short HEAD)
+
+    # The dirty/lost scan (git status + rev-list) can be slow on a big repo with a
+    # cold cache, so run it in the background and let the prompt appear instantly.
+    # The warning prints as soon as the scan finishes (usually during your read),
+    # and we always have the result before the actual removal decides on --force.
+    local checkfile; checkfile=$(mktemp "${TMPDIR:-/tmp}/wt-check.XXXXXX")
+    {
+        local d l
+        d=$(git -C "$path" status --porcelain | wc -l | tr -d ' ')
+        if [ -n "$branch" ]; then
+            l=$(git -C "$path" rev-list --count HEAD --not --remotes --exclude="$branch" --branches)
+        else
+            l=$(git -C "$path" rev-list --count HEAD --not --remotes --branches)
+        fi
+        printf '%s %s\n' "$d" "$l" >"$checkfile"
+        [ "$d" -gt 0 ] && printf '\n  ⚠ %s uncommitted change(s) will be DELETED' "$d"
+        [ "$l" -gt 0 ] && printf '\n  ⚠ %s commit(s) exist only on this branch (branch is kept unless merged)' "$l"
+    } &
+    local checkpid=$!
+
+    echo "Remove worktree ${branch:-(detached HEAD)}"
+    echo "  $path"
+
+    if [ -z "$yes" ]; then
+        local ans
+        read -r -n1 -p "Close window and remove worktree? [y/N] " ans
+        echo
+        [[ $ans == [yY] ]] || { kill "$checkpid" 2>/dev/null; rm -f "$checkfile"; exit 0; }
+    fi
+
+    # result needed for --force; wait if the scan is still running
+    wait "$checkpid" 2>/dev/null
+    local dirty=0 lost=0
+    read -r dirty lost < "$checkfile" 2>/dev/null
+    rm -f "$checkfile"
+
+    # Close the window(s) first for instant feedback, then remove the worktree in
+    # the background: "git worktree remove" can take a second or two on big repos,
+    # and there's no reason to stare at the dying window while it runs.
+    local w
+    for w in $(tmux list-windows -a -F '#{window_id}	#{@wt_path}' |
+        awk -F'\t' -v p="$path" '$2 == p { print $1 }'); do
+        [ "$w" != "$win" ] && kill_worktree_window "$w"
+    done
+
+    # Hand the removal to tmux (run-shell -b) so it outlives this popup, which
+    # closes the instant the window below it is killed.
+    local force=""
+    [ "${dirty:-0}" -gt 0 ] && force="--force"
+    tmux run-shell -b "$(printf '%q' "$SELF") _do_remove $(printf '%q' "$root") $(printf '%q' "$path") $(printf '%q' "$branch") $force"
+
+    kill_worktree_window "$win"
+}
+
+cmd_do_remove() { # background worker: cmd_do_remove <root> <path> <branch> [--force]
+    local root=$1 path=$2 branch=$3 force=$4 err msg
+    local fargs=()
+    [ "$force" = --force ] && fargs=(--force)
+    if ! err=$(git -C "$root" worktree remove "${fargs[@]}" "$path" 2>&1); then
+        tmux display-message "tmux-worktree: $(tail -1 <<<"$err")" 2>/dev/null
+        return 1
+    fi
+    msg="removed worktree ${branch:-$path}"
+    if [ -n "$branch" ]; then
+        # -d refuses unmerged branches, so no commits are lost
+        if git -C "$root" branch -d "$branch" >/dev/null 2>&1; then
+            msg="$msg and branch"
+        else
+            msg="$msg (branch kept: not merged, delete with git branch -D $branch)"
+        fi
+    fi
+    git -C "$root" worktree prune
+    # drop the <repo>.worktrees parent if this was the last worktree in it
+    # (rmdir is a no-op when the dir still has siblings)
+    rmdir "$(dirname "$path")" 2>/dev/null
+    tmux display-message "$msg" 2>/dev/null
+}
+
+kill_worktree_window() { # kill a window, keeping its session alive if it's the last one
+    local w=$1 sess count
+    sess=$(tmux display-message -p -t "$w" '#{session_id}')
+    count=$(tmux list-windows -t "$sess" -F '#{window_id}' | grep -c .)
+    # killing the last window in a session destroys the session and detaches the
+    # client: open a fresh shell window there first so only the tab goes away
+    [ "$count" -le 1 ] && tmux new-window -t "$sess"
+    tmux kill-window -t "$w"
+}
+
+case $1 in
+    new) shift; cmd_new "$@" ;;
+    switch) shift; cmd_switch "$@" ;;
+    remove) shift; cmd_remove "$@" ;;
+    _preview) shift; cmd_preview "$@" ;;
+    _do_remove) shift; cmd_do_remove "$@" ;;
+    *) sed -n '3,9p' "$SELF" | sed 's/^# \{0,1\}//'; exit 1 ;;
+esac
