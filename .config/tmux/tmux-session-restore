@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+
+# tmux-session-restore - bring back agent (claude/codex) sessions saved by
+# tmux-session-save. For each saved pane it re-runs the agent as a resume command
+# (claude --resume <id>, codex resume --last) in a matching window, creating the
+# window if tmux-resurrect hasn't already restored it. Run via `prefix + P`.
+
+SAVE_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/tmux/tmux-worktree"
+SAVE_FILE="$SAVE_DIR/sessions.tsv"
+WT_ACCENT="#94e2d5"
+FZF_COLORS="border:$WT_ACCENT,label:$WT_ACCENT,header:#cba6f7,prompt:#f38ba8,\
+pointer:$WT_ACCENT,marker:$WT_ACCENT,hl:$WT_ACCENT,hl+:$WT_ACCENT,\
+fg+:#cdd6f4,bg+:#313244,gutter:-1,info:#6c7086,spinner:$WT_ACCENT"
+
+die() {
+    echo "tmux-session-restore: $*" >&2
+    tmux display-message "tmux-session-restore: $*" 2>/dev/null
+    exit 1
+}
+
+[ -s "$SAVE_FILE" ] || die "no saved sessions ($SAVE_FILE). Run tmux-session-save (prefix + S) first."
+
+# claude stores sessions at ~/.claude/projects/<dir with / and . as ->/<id>.jsonl
+claude_session_file() { # <dir> <id>
+    local enc; enc=$(printf '%s' "$1" | sed 's/[/.]/-/g')
+    echo "$HOME/.claude/projects/$enc/$2.jsonl"
+}
+
+# Build a selectable list: "<session>:<window> <dir> (<agent>)" -> keep full record in col 2.
+# Mark stale claude rows (session file gone) so the user sees them.
+menu=$(while IFS=$'\t' read -r sname wname widx dir agent sid; do
+    [ -n "$agent" ] || continue
+    local_mark=""
+    if [ "$agent" = claude ] && [ -n "$sid" ] && [ ! -f "$(claude_session_file "$dir" "$sid")" ]; then
+        local_mark=" ⚠stale"
+    fi
+    label="$sname:$wname  ${dir/#$HOME/\~}  ($agent$local_mark)"
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$label" "$sname" "$wname" "$widx" "$dir" "$agent" "$sid"
+done <"$SAVE_FILE")
+
+[ -n "$menu" ] || die "no agent rows in $SAVE_FILE"
+
+# fzf multi-select; everything preselected. ESC = cancel, Enter = restore selected.
+sel=$(printf '%s\n' "$menu" | fzf --multi --height=100% --layout=reverse --no-info \
+    --delimiter=$'\t' --with-nth=1 \
+    --pointer='▌' --marker='✓ ' \
+    --prompt="󰑓 Restore: " \
+    --header="TAB: toggle · ENTER: restore selected (all selected by default)" \
+    --color="$FZF_COLORS" --bind 'load:select-all')
+[ -n "$sel" ] || exit 0
+
+restore_one() { # fields: sname wname widx dir agent sid (cols 2-7)
+    local sname=$1 wname=$2 widx=$3 dir=$4 agent=$5 sid=$6 target pane cmd
+
+    # pick the resume command
+    case $agent in
+        claude)
+            [ -n "$sid" ] || return 0
+            [ -f "$(claude_session_file "$dir" "$sid")" ] || {
+                tmux display-message "tmux-worktree: skipped stale claude session $sid" 2>/dev/null
+                return 0
+            }
+            cmd="claude --resume $sid" ;;
+        codex) cmd="codex resume --last" ;;
+        *) return 0 ;;
+    esac
+
+    # find an existing window for this session+name whose pane is in the right dir
+    # (resurrect may have already recreated it); else create a fresh window.
+    target=$(tmux list-panes -a -F '#{session_name}	#{window_name}	#{pane_current_path}	#{pane_id}	#{@wt_session}' |
+        awk -F'\t' -v s="$sname" -v w="$wname" -v d="$dir" \
+            '$1==s && $2==w && $3==d && $5=="" { print $4; exit }')
+
+    if [ -z "$target" ]; then
+        tmux has-session -t "$sname" 2>/dev/null || tmux new-session -d -s "$sname" -c "$dir"
+        pane=$(tmux new-window -P -F '#{pane_id}' -t "$sname" -n "$wname" -c "$dir")
+        target=$pane
+    fi
+
+    # re-tag so a later save round-trips, then run the resume command
+    tmux set-option -p -t "$target" @wt_agent "$agent"
+    [ -n "$sid" ] && tmux set-option -p -t "$target" @wt_session "$sid"
+    tmux send-keys -t "$target" -l "$cmd"
+    tmux send-keys -t "$target" Enter
+}
+
+n=0
+while IFS=$'\t' read -r _label sname wname widx dir agent sid; do
+    [ -n "$agent" ] || continue
+    restore_one "$sname" "$wname" "$widx" "$dir" "$agent" "$sid" && n=$((n + 1))
+done <<<"$sel"
+
+tmux display-message "tmux-worktree: restored $n agent session(s)" 2>/dev/null
+echo "restored $n agent session(s)"

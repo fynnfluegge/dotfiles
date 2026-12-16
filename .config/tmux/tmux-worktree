@@ -208,6 +208,24 @@ open_window() { # open_window <path> <name> <agent> [setup-root] [prompt]
     fi
 
     if [ "$agent" != shell ]; then
+        # Tag the pane with a known session id so tmux-session-save/restore can bring
+        # the conversation back after a tmux restart. claude lets us choose the id
+        # (--session-id); codex can't, so it's tagged but restored best-effort.
+        local sid
+        case $agent in
+            claude)  # a fresh claude: pick the id ourselves so we can resume it later
+                sid=$(uuidgen 2>/dev/null | tr 'A-Z' 'a-z')
+                if [ -n "$sid" ]; then
+                    tmux set-option -p -t "$agent_pane" @wt_session "$sid"
+                    tmux set-option -p -t "$agent_pane" @wt_agent claude
+                    agent="claude --session-id $sid"
+                fi
+                ;;
+            claude\ *)  # claude --continue / --resume etc.: tag kind, id unknown here
+                tmux set-option -p -t "$agent_pane" @wt_agent claude ;;
+            codex | codex\ *)
+                tmux set-option -p -t "$agent_pane" @wt_agent codex ;;
+        esac
         # append the prompt as a shell-quoted CLI arg: `claude 'fix the bug'`
         [ -n "$prompt" ] && agent="$agent $(printf '%q' "$prompt")"
         tmux send-keys -t "$agent_pane" -l "$agent"

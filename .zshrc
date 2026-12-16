@@ -118,3 +118,6 @@ alias gitmergeconflicts="git mergetool --no-prompt --tool=vimdiff"
 alias c="clear"
 
 [ -f $HOME/.zcustomaliases ] && source $HOME/.zcustomaliases
+
+# tag ad-hoc `claude` runs with a session id inside tmux (for tmux-session-save/restore)
+[ -f $HOME/.config/zsh/claude-wrapper.zsh ] && source $HOME/.config/zsh/claude-wrapper.zsh

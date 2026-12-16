@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+
+# tmux-session-save - snapshot agent (claude/codex) sessions across all tmux windows
+#
+# Records one row per pane tagged with @wt_session (claude) or @wt_agent (codex), so
+# tmux-session-restore can bring each conversation back after a tmux restart - including
+# several sessions that share one directory. Tags are set by tmux-worktree's open_window
+# and by the `claude` shell wrapper. Run via `prefix + S`.
+
+SAVE_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/tmux/tmux-worktree"
+SAVE_FILE="$SAVE_DIR/sessions.tsv"
+
+mkdir -p "$SAVE_DIR" || { echo "tmux-session-save: cannot create $SAVE_DIR" >&2; exit 1; }
+
+# Keep the previous snapshot as a backup.
+[ -f "$SAVE_FILE" ] && cp -p "$SAVE_FILE" "$SAVE_FILE.bak"
+
+# One record per pane that has an agent tag. Fields are tab-separated:
+#   session_name  window_name  window_index  pane_dir  agent  session_id
+# panes without @wt_agent are skipped.
+tmux list-panes -a -F \
+    '#{session_name}	#{window_name}	#{window_index}	#{pane_current_path}	#{@wt_agent}	#{@wt_session}' |
+    awk -F'\t' '$5 != ""' >"$SAVE_FILE"
+
+count=$(wc -l <"$SAVE_FILE" | tr -d ' ')
+
+tmux display-message "tmux-worktree: saved ${count} agent session(s) → $SAVE_FILE" 2>/dev/null
+echo "saved ${count} agent session(s) to $SAVE_FILE"
