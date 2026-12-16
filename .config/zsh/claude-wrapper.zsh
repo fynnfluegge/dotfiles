@@ -17,8 +17,8 @@ claude() {
         return
     fi
 
-    local sid=""        # session id to tag the pane with, if we can determine one
-    local inject=""      # extra args to add (only for a fresh launch)
+    local sid=""         # session id to tag the pane with, if we can determine one
+    local -a inject      # extra args for a fresh launch (array: zsh won't word-split a string)
     local tag_agent=1    # whether to set @wt_agent claude
 
     # scan args for an explicit id or a resume/continue flag
@@ -40,13 +40,12 @@ claude() {
         *)
             # fresh launch: choose the id ourselves so we can resume it later
             sid=$(uuidgen 2>/dev/null | tr 'A-Z' 'a-z')
-            [ -n "$sid" ] && inject="--session-id $sid"
+            [ -n "$sid" ] && inject=(--session-id "$sid")
             ;;
     esac
 
     [ -n "$tag_agent" ] && tmux set-option -p @wt_agent claude 2>/dev/null
     [ -n "$sid" ] && tmux set-option -p @wt_session "$sid" 2>/dev/null
 
-    # shellcheck disable=SC2086  # $inject must word-split into separate args
-    command claude $inject "$@"
+    command claude "${inject[@]}" "$@"
 }
