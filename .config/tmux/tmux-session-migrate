@@ -1,0 +1,111 @@
+#!/usr/bin/env bash
+
+# tmux-session-migrate - retroactively tag already-running claude panes so they can be
+# saved/restored by tmux-session-save/restore, WITHOUT reloading your shell or restarting
+# the running claude.
+#
+# How it matches: a running claude doesn't expose its session id, so for each pane we use
+# its cwd -> ~/.claude/projects/<dir>/*.jsonl and assign the most-recently-active session
+# file(s). If several claude panes share one directory, the N newest session files are
+# assigned to those N panes (newest file -> most-recently-active pane). That pairing is a
+# heuristic for same-dir panes; everything is printed so you can see what was tagged.
+#
+# Tags set per pane: @wt_agent=claude, @wt_session=<id>. Does not touch the process.
+# Run once:  ~/.config/tmux/tmux-session-migrate          (apply)
+#            ~/.config/tmux/tmux-session-migrate --dry-run (show plan only)
+
+DRY=""
+case "$1" in --dry-run | -n) DRY=1 ;; esac
+
+command -v tmux >/dev/null || { echo "tmux-session-migrate: tmux not found" >&2; exit 1; }
+tmux has-session 2>/dev/null || { echo "tmux-session-migrate: no tmux server running" >&2; exit 1; }
+
+PROJECTS="$HOME/.claude/projects"
+
+# encode a dir the way claude does: '/' and '.' -> '-'
+enc_dir() { printf '%s' "$1" | sed 's/[/.]/-/g'; }
+
+# session files for a dir, newest first, one id per line
+sessions_for() { # <dir>
+    local d; d="$PROJECTS/$(enc_dir "$1")"
+    [ -d "$d" ] || return 0
+    ls -t "$d"/*.jsonl 2>/dev/null | while read -r f; do
+        b=${f##*/}; printf '%s\n' "${b%.jsonl}"
+    done
+}
+
+# Walk running claude panes grouped by dir, so we can hand out each dir's newest
+# session files in order. Sort by dir (keeping tmux's pane order within a dir) so
+# same-dir panes are adjacent; reset the per-dir id cursor when the dir changes.
+# POSIX-portable: no mapfile / declare -A (macOS bash is 3.2 and sh lacks them).
+
+panes=$(tmux list-panes -a \
+    -F '#{pane_id}	#{pane_current_path}	#{pane_current_command}	#{@wt_session}' |
+    awk -F'\t' '$3 ~ /(^|\/)claude$/ { printf "%s\t%s\t%s\n", $1, $2, $4 }')
+
+[ -n "$panes" ] || { echo "tmux-session-migrate: no running claude panes found"; exit 0; }
+
+tagged_total=0
+skipped=0
+used_ids=" "      # ids already assigned this run (space-padded for substring test)
+cur_dir=""        # dir of the group we're in
+ids=""            # newline-separated session ids for cur_dir, newest first
+pdir=""           # project subdir for cur_dir
+
+# Sort panes by dir (keeping tmux's order within a dir) into a temp file, then read
+# from the file (not a pipe) so counter updates stay in this shell, not a subshell.
+TAB=$(printf '\t')
+tmpf=$(mktemp "${TMPDIR:-/tmp}/wt-migrate.XXXXXX")
+printf '%s\n' "$panes" | awk -F'\t' '{ print NR "\t" $0 }' |
+    sort -t"$TAB" -k3,3 -k1,1n | cut -f2- >"$tmpf"
+
+while IFS=$'\t' read -r pane dir cur; do
+    if [ "$dir" != "$cur_dir" ]; then
+        cur_dir=$dir
+        pdir="$PROJECTS/$(enc_dir "$dir")"
+        ids=$(sessions_for "$dir")
+    fi
+
+    # already correctly tagged with a live session file? leave it.
+    if [ -n "$cur" ] && [ -f "$pdir/$cur.jsonl" ]; then
+        echo "skip  $pane  ($dir) already tagged $cur"
+        skipped=$((skipped + 1))
+        used_ids="$used_ids$cur "
+        continue
+    fi
+
+    # pick the next newest unused id for this dir
+    sid=""
+    newids=""
+    for cand in $ids; do
+        if [ -z "$sid" ] && case "$used_ids" in *" $cand "*) false ;; *) true ;; esac; then
+            sid=$cand   # take this one; drop it from the remaining pool
+        else
+            newids="$newids$cand
+"
+        fi
+    done
+    ids=$newids
+
+    if [ -z "$sid" ]; then
+        echo "WARN  $pane  ($dir) no unused session file to assign"
+        continue
+    fi
+    used_ids="$used_ids$sid "
+    if [ -n "$DRY" ]; then
+        echo "plan  $pane  ($dir) -> $sid"
+    else
+        tmux set-option -p -t "$pane" @wt_agent claude
+        tmux set-option -p -t "$pane" @wt_session "$sid"
+        echo "tag   $pane  ($dir) -> $sid"
+    fi
+    tagged_total=$((tagged_total + 1))
+done <"$tmpf"
+rm -f "$tmpf"
+
+if [ -n "$DRY" ]; then
+    echo "--- dry run: would tag $tagged_total pane(s), skip $skipped already-tagged ---"
+else
+    echo "--- tagged $tagged_total pane(s), skipped $skipped. Run tmux-session-save (prefix + S) to persist. ---"
+    tmux display-message "tmux-worktree: migrated $tagged_total claude pane(s)" 2>/dev/null
+fi
