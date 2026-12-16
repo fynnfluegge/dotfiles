@@ -52,6 +52,7 @@ shortcuts=(
     "List sessions (prefix + s)|cmd:choose-session"
     "Previous session (prefix + ()|cmd:switch-client -p"
     "Next session (prefix + ))|cmd:switch-client -n"
+    "Toggle last session (prefix + L)|cmd:switch-client -l"
     ""
     "Save session state (prefix + Ctrl-s)|info:Press prefix + Ctrl-s to save session"
     "Restore session state (prefix + Ctrl-r)|info:Press prefix + Ctrl-r to restore session"
