@@ -49,8 +49,11 @@ sel=$(printf '%s\n' "$menu" | fzf --multi --height=100% --layout=reverse --no-in
     --color="$FZF_COLORS" --bind 'load:select-all')
 [ -n "$sel" ] || exit 0
 
+CLAIMED=""   # pane ids already claimed this run (space-separated), so two rows
+             # never resume into the same window
+
 restore_one() { # fields: sname wname widx dir agent sid (cols 2-7)
-    local sname=$1 wname=$2 widx=$3 dir=$4 agent=$5 sid=$6 target pane cmd
+    local sname=$1 wname=$2 widx=$3 dir=$4 agent=$5 sid=$6 target cmd
 
     # pick the resume command
     case $agent in
@@ -65,17 +68,29 @@ restore_one() { # fields: sname wname widx dir agent sid (cols 2-7)
         *) return 0 ;;
     esac
 
-    # find an existing window for this session+name whose pane is in the right dir
-    # (resurrect may have already recreated it); else create a fresh window.
-    target=$(tmux list-panes -a -F '#{session_name}	#{window_name}	#{pane_current_path}	#{pane_id}	#{@wt_session}' |
-        awk -F'\t' -v s="$sname" -v w="$wname" -v d="$dir" \
-            '$1==s && $2==w && $3==d && $5=="" { print $4; exit }')
+    # Find the window to resume into. Match on session + window_index: both are saved
+    # and preserved by tmux-resurrect, and the index is unique within a session (unlike
+    # the window name, which the agent process rewrites to "claude" — matching on that
+    # claimed the wrong window and spawned stray empties). Skip panes already claimed by
+    # an earlier row this run, and panes that already carry a session id.
+    target=$(tmux list-panes -a -F '#{session_name}	#{window_index}	#{pane_id}	#{@wt_session}' |
+        awk -F'\t' -v s="$sname" -v i="$widx" \
+            '$1==s && $2==i && $4=="" { print $3; exit }')
+    # don't reuse a pane another row already claimed this run
+    if [ -n "$target" ] && [[ " $CLAIMED " == *" $target "* ]]; then
+        target=""
+    fi
 
     if [ -z "$target" ]; then
-        tmux has-session -t "$sname" 2>/dev/null || tmux new-session -d -s "$sname" -c "$dir"
-        pane=$(tmux new-window -P -F '#{pane_id}' -t "$sname" -n "$wname" -c "$dir")
-        target=$pane
+        if tmux has-session -t "$sname" 2>/dev/null; then
+            target=$(tmux new-window -P -F '#{pane_id}' -t "$sname" -n "$wname" -c "$dir")
+        else
+            # new session: reuse its auto-created first window (don't leave it empty)
+            tmux new-session -d -s "$sname" -n "$wname" -c "$dir"
+            target=$(tmux list-panes -t "$sname" -F '#{pane_id}' | head -1)
+        fi
     fi
+    CLAIMED="$CLAIMED $target"
 
     # re-tag so a later save round-trips, then run the resume command
     tmux set-option -p -t "$target" @wt_agent "$agent"
