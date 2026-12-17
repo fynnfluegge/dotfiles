@@ -123,6 +123,18 @@ worktree_of_branch() { # path of the worktree that has <branch> checked out
     list_worktrees "$1" | awk -F'\t' -v b="$2" '$1 == b { print $2; exit }'
 }
 
+unique_branch() { # unique_branch <root> <base> -> "<base>-<rand>" with free ref and path
+    local root=$1 base=$2 name
+    while :; do
+        name="$base-$(LC_ALL=C tr -dc 'a-z0-9' </dev/urandom 2>/dev/null | head -c4)"
+        [ "$name" != "$base-" ] || name="$base-$RANDOM"   # fallback if urandom read failed
+        git -C "$root" show-ref -q --verify "refs/heads/$name" && continue
+        [ -e "$(worktree_path "$root" "$name")" ] && continue
+        echo "$name"
+        return
+    done
+}
+
 copy_includes() { # copy gitignored files (.worktreeinclude, default .env*) into a new worktree
     local root=$1 dest=$2 line f n=0
     local specs=()
@@ -285,8 +297,10 @@ cmd_new() {
     if git -C "$root" show-ref -q --verify "refs/heads/$branch"; then
         mode=local
         existing=$(worktree_of_branch "$root" "$branch")
-        if [ -n "$existing" ]; then
-            # already checked out somewhere: go there instead of failing
+        if [ -n "$existing" ] && [ "$existing" != "$root" ]; then
+            # a feature branch already checked out in its own worktree: jump to it
+            # (or open a window on it) instead of failing. The main worktree is
+            # handled below — you can't make a second worktree on its branch.
             local win
             win=$(window_for "$existing")
             if [ -n "$win" ]; then
@@ -297,6 +311,15 @@ cmd_new() {
                 open_window "$existing" "$branch" "$a"
             fi
             return
+        fi
+        if [ -n "$existing" ]; then
+            # branch is checked out in the MAIN worktree (e.g. "main"): git won't
+            # allow a second worktree on it, and jumping back to main defeats the
+            # point. Spin a fresh new branch off it with a unique name so folder
+            # and window don't collide with a previous one.
+            base=$branch
+            branch=$(unique_branch "$root" "$branch")
+            mode=new
         fi
     elif git -C "$root" show-ref -q --verify "refs/remotes/$branch"; then
         mode=remote # picked "origin/foo" from the list
