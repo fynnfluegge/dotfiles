@@ -5,7 +5,13 @@
 # Usage:
 #   tmux-worktree new [branch] [--base <ref>] [--agent <cmd>] [--prompt]
 #                                                   create worktree + window (prefix + w)
-#                                   interactively also asks for the tmux window name
+#                                   'new' always creates a fresh worktree: the picked
+#                                   name is a BASE to branch from. An existing branch
+#                                   becomes a new unique branch <base>-<rand> off it
+#                                   (so repeated "new from main" never collides); a
+#                                   brand-new typed name is used as-is. To open an
+#                                   existing worktree use `switch` (prefix + g).
+#                                   Interactively also asks for the tmux window name
 #                                   (defaults to the branch name).
 #                                   --prompt: also ask for a prompt to hand the agent,
 #                                   passed as a CLI arg, e.g. claude 'fix the bug' (prefix + W)
@@ -273,17 +279,17 @@ cmd_new() {
     if [ -z "$branch" ]; then
         interactive=1
         local out rc key query sel
-        out=$(list_branches "$root" | pick "󰘬 Branch:" \
-            "Enter: highlighted branch (or typed name if none match) · ctrl-n: new branch from typed text" \
+        out=$(list_branches "$root" | pick "󰘬 Base:" \
+            "Enter: new branch off the highlighted base (unique name) · ctrl-n: new branch named as typed" \
             --print-query --expect=ctrl-n)
         rc=$?
         [ $rc -eq 130 ] && exit 0
         query=$(sed -n 1p <<<"$out")
         key=$(sed -n 2p <<<"$out")
         sel=$(sed -n 3p <<<"$out")
-        # ctrl-n: always a new branch from the typed text. Plain Enter: the branch
-        # highlighted after cycling the fuzzy matches, or the typed text when the
-        # query matched nothing (sel is empty).
+        # ctrl-n: a new branch named exactly as typed (off the default/chosen base).
+        # Plain Enter: branch off the highlighted base — an existing branch becomes
+        # <base>-<rand>; the typed text is used as the base/name when nothing matched.
         if [ "$key" = ctrl-n ]; then
             branch=$query
         else
@@ -292,39 +298,25 @@ cmd_new() {
         [ -n "$branch" ] || exit 0
     fi
 
-    # existing local branch, remote branch, or new branch?
-    local mode existing rref
+    # In 'new', a picked/typed name is a BASE to branch from — we always create a
+    # fresh worktree, never jump to an existing one (use `switch` / prefix + g for
+    # that). So an existing local branch becomes a new unique branch off it; a
+    # remote-only branch is checked out tracking its remote; anything else is a new
+    # branch off the chosen base.
+    local mode rref
     if git -C "$root" show-ref -q --verify "refs/heads/$branch"; then
-        mode=local
-        existing=$(worktree_of_branch "$root" "$branch")
-        if [ -n "$existing" ] && [ "$existing" != "$root" ]; then
-            # a feature branch already checked out in its own worktree: jump to it
-            # (or open a window on it) instead of failing. The main worktree is
-            # handled below — you can't make a second worktree on its branch.
-            local win
-            win=$(window_for "$existing")
-            if [ -n "$win" ]; then
-                jump_to "$win"
-            else
-                local a=${agent:-$(pick_agent resume)}
-                [ -n "$a" ] || exit 0
-                open_window "$existing" "$branch" "$a"
-            fi
-            return
-        fi
-        if [ -n "$existing" ]; then
-            # branch is checked out in the MAIN worktree (e.g. "main"): git won't
-            # allow a second worktree on it, and jumping back to main defeats the
-            # point. Spin a fresh new branch off it with a unique name so folder
-            # and window don't collide with a previous one.
-            base=$branch
-            branch=$(unique_branch "$root" "$branch")
-            mode=new
-        fi
+        # existing local branch: use it as the base for a new unique branch, so
+        # repeated "new from main" yields main-a1b2, main-c3d4, … (distinct folder
+        # and window each time) instead of colliding or jumping back.
+        base=$branch
+        branch=$(unique_branch "$root" "$branch")
+        mode=new
     elif git -C "$root" show-ref -q --verify "refs/remotes/$branch"; then
         mode=remote # picked "origin/foo" from the list
         rref=$branch
         branch=${branch#*/}
+        # if a local "foo" somehow exists, fall back to a unique name
+        git -C "$root" show-ref -q --verify "refs/heads/$branch" && branch=$(unique_branch "$root" "$branch")
     elif rref=$(remote_branch "$root" "$branch"); then
         mode=remote # typed "foo" and origin/foo exists
     else
@@ -381,7 +373,6 @@ cmd_new() {
         # --no-track: don't make origin/main the upstream of the new branch
         new) err=$(git -C "$root" worktree add --no-track -b "$branch" "$path" "$base" 2>&1) ;;
         remote) err=$(git -C "$root" worktree add --track -b "$branch" "$path" "$rref" 2>&1) ;;
-        local) err=$(git -C "$root" worktree add "$path" "$branch" 2>&1) ;;
     esac
     [ $? -eq 0 ] || die "$(tail -1 <<<"$err")"
 
