@@ -5,6 +5,8 @@
 # Usage:
 #   tmux-worktree new [branch] [--base <ref>] [--agent <cmd>] [--prompt]
 #                                                   create worktree + window (prefix + w)
+#                                   interactively also asks for the tmux window name
+#                                   (defaults to the branch name).
 #                                   --prompt: also ask for a prompt to hand the agent,
 #                                   passed as a CLI arg, e.g. claude 'fix the bug' (prefix + W)
 #   tmux-worktree switch                             jump to a worktree's window (prefix + g)
@@ -190,6 +192,10 @@ open_window() { # open_window <path> <name> <agent> [setup-root] [prompt]
     read -r win agent_pane < <(tmux new-window -P -F '#{window_id} #{pane_id}' -n "$name" -c "$path")
     [ -n "$win" ] || die "could not create a tmux window (not inside tmux?)"
     tmux set-option -w -t "$win" @wt_path "$path"
+    # keep the name we chose: agents (and shells) emit escape sequences / rename on
+    # their own, which would clobber the branch/custom window name otherwise
+    tmux set-option -w -t "$win" automatic-rename off
+    tmux set-option -w -t "$win" allow-rename off
     shell_pane=$(tmux split-window -h -d -l 35% -t "$agent_pane" -c "$path" -P -F '#{pane_id}')
 
     # .worktree-setup: committed in the worktree, or kept untracked in the main checkout.
@@ -237,7 +243,7 @@ open_window() { # open_window <path> <name> <agent> [setup-root] [prompt]
 # --- commands ----------------------------------------------------------------
 
 cmd_new() {
-    local branch="" base="" agent="" interactive="" ask_prompt="" prompt=""
+    local branch="" base="" agent="" interactive="" ask_prompt="" prompt="" winname=""
     while [ $# -gt 0 ]; do
         case $1 in
             --base) base=$2; shift 2 ;;
@@ -318,6 +324,17 @@ cmd_new() {
         [ -n "$agent" ] || exit 0
     fi
 
+    # Offer to rename the tmux window (defaults to the branch name). Read inside the
+    # popup, same as the prompt below; empty keeps the branch name. Only in the
+    # interactive flow — a scripted `tmux-worktree new <branch>` keeps the default.
+    winname=$branch
+    if [ -n "$interactive" ]; then
+        printf '\033[38;2;148;226;213m󰾹 Window name\033[0m (empty = branch "%s")\n' "$branch"
+        local typed
+        read -e -r -p "> " typed
+        [ -n "$typed" ] && winname=$typed
+    fi
+
     # --prompt: ask for an initial prompt to hand the agent (skipped for "shell").
     # Read inside the popup; a tmux command-prompt would open behind it.
     if [ -n "$ask_prompt" ] && [ "$agent" != shell ]; then
@@ -346,7 +363,7 @@ cmd_new() {
     [ $? -eq 0 ] || die "$(tail -1 <<<"$err")"
 
     copy_includes "$root" "$path"
-    open_window "$path" "$branch" "$agent" "$root" "$prompt"
+    open_window "$path" "$winname" "$agent" "$root" "$prompt"
 }
 
 cmd_switch() {
