@@ -300,10 +300,12 @@ cmd_new() {
 
     # In 'new', a picked/typed name is a BASE to branch from — we always create a
     # fresh worktree, never jump to an existing one (use `switch` / prefix + g for
-    # that). So an existing local branch becomes a new unique branch off it; a
-    # remote-only branch is checked out tracking its remote; anything else is a new
-    # branch off the chosen base.
-    local mode rref
+    # that). An existing local branch, or the repo's default branch (main/master,
+    # local or remote-only), becomes a new unique branch <base>-<rand> off it. A
+    # non-default remote-only branch is checked out tracking its remote (pull down a
+    # PR branch). Anything else is a new branch off the chosen base.
+    local mode rref def
+    def=$(default_base "$root"); def=${def#*/}   # default branch short name (e.g. main)
     if git -C "$root" show-ref -q --verify "refs/heads/$branch"; then
         # existing local branch: use it as the base for a new unique branch, so
         # repeated "new from main" yields main-a1b2, main-c3d4, … (distinct folder
@@ -311,14 +313,27 @@ cmd_new() {
         base=$branch
         branch=$(unique_branch "$root" "$branch")
         mode=new
+    elif [ "${branch#*/}" = "$def" ] && { [ "$branch" = "$def" ] || git -C "$root" show-ref -q --verify "refs/remotes/$branch"; }; then
+        # the default branch (typed "main", or picked "origin/main"): branching off
+        # it to start new work → a unique new branch, not a literal "main" worktree.
+        # Base must resolve unambiguously: a local default branch if one exists,
+        # else the remote ref (bare "main" as a start-point makes git DWIM-create a
+        # local "main", which is exactly the collision we're avoiding).
+        if git -C "$root" show-ref -q --verify "refs/heads/$def"; then
+            base=$def
+        else
+            base=$(default_base "$root")   # e.g. origin/main
+        fi
+        branch=$(unique_branch "$root" "$def")
+        mode=new
     elif git -C "$root" show-ref -q --verify "refs/remotes/$branch"; then
-        mode=remote # picked "origin/foo" from the list
+        mode=remote # picked "origin/foo" from the list — track it as local "foo"
         rref=$branch
         branch=${branch#*/}
         # if a local "foo" somehow exists, fall back to a unique name
         git -C "$root" show-ref -q --verify "refs/heads/$branch" && branch=$(unique_branch "$root" "$branch")
     elif rref=$(remote_branch "$root" "$branch"); then
-        mode=remote # typed "foo" and origin/foo exists
+        mode=remote # typed "foo" and origin/foo exists — track it as local "foo"
     else
         mode=new
         git check-ref-format --branch "$branch" >/dev/null 2>&1 || die "invalid branch name: $branch"
