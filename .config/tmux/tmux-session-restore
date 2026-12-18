@@ -52,20 +52,25 @@ sel=$(printf '%s\n' "$menu" | fzf --multi --height=100% --layout=reverse --no-in
 CLAIMED=""   # pane ids already claimed this run (space-separated), so two rows
              # never resume into the same window
 
+SKIPPED=""   # labels of rows skipped as stale (no session file on disk)
+
 restore_one() { # fields: sname wname widx dir agent sid (cols 2-7)
     local sname=$1 wname=$2 widx=$3 dir=$4 agent=$5 sid=$6 target cmd
 
     # pick the resume command
     case $agent in
         claude)
-            [ -n "$sid" ] || return 0
+            [ -n "$sid" ] || return 1
+            # claude only writes <id>.jsonl once a session has real content, so a
+            # tagged-but-empty session (opened, never used) has no file and can't be
+            # resumed. Record it as skipped rather than silently doing nothing.
             [ -f "$(claude_session_file "$dir" "$sid")" ] || {
-                tmux display-message "tmux-worktree: skipped stale claude session $sid" 2>/dev/null
-                return 0
+                SKIPPED="$SKIPPED $sname:$widx"
+                return 1
             }
             cmd="claude --resume $sid" ;;
         codex) cmd="codex resume --last" ;;
-        *) return 0 ;;
+        *) return 1 ;;
     esac
 
     # Find the window to resume into. Match on session + window_index: both are saved
@@ -105,5 +110,19 @@ while IFS=$'\t' read -r _label sname wname widx dir agent sid; do
     restore_one "$sname" "$wname" "$widx" "$dir" "$agent" "$sid" && n=$((n + 1))
 done <<<"$sel"
 
-tmux display-message "tmux-worktree: restored $n agent session(s)" 2>/dev/null
-echo "restored $n agent session(s)"
+# count skipped rows (SKIPPED is a space-separated list of session:index labels)
+skipped=0
+for _s in $SKIPPED; do skipped=$((skipped + 1)); done
+
+msg="restored $n agent session(s)"
+[ "$skipped" -gt 0 ] && msg="$msg · skipped $skipped stale (no saved transcript:$SKIPPED)"
+tmux display-message "tmux-worktree: $msg" 2>/dev/null
+echo "$msg"
+if [ "$n" -eq 0 ] && [ "$skipped" -gt 0 ]; then
+    echo
+    echo "Nothing was resumed: the saved sessions have no transcript on disk."
+    echo "claude writes a session file only after a conversation has content, so a"
+    echo "window that was opened but never used can't be restored. Start fresh there."
+    # keep the popup open so this is actually readable
+    printf '\nPress Enter to close… '; read -r _
+fi
