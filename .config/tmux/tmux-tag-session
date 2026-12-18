@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+
+# tmux-tag-session - after claude is launched with an unknown session id (a bare
+# `claude --resume` picker, or `claude --continue`), watch the cwd's transcript dir
+# and tag the pane with whichever session file claude actually writes to. Run detached
+# via `tmux run-shell -b` from the claude shell wrapper, so it's owned by the tmux
+# server and survives regardless of the pane shell's lifecycle.
+#
+# Usage: tmux-tag-session <pane_id> <project_dir> <baseline_mtime>
+#   project_dir    ~/.claude/projects/<cwd with / and . as -> for the pane's cwd
+#   baseline_mtime newest transcript mtime at launch; we tag the first transcript
+#                  whose mtime moves past it (the session actually in use)
+
+pane=$1
+projdir=$2
+before=${3:-0}
+
+[ -n "$pane" ] || exit 0
+[ -d "$projdir" ] || exit 0
+
+i=0
+while [ "$i" -lt 25 ]; do
+    i=$((i + 1))
+    sleep 1
+    newest=$(ls -t "$projdir"/*.jsonl 2>/dev/null | head -1)
+    [ -n "$newest" ] || continue
+    nm=$(stat -f %m "$newest" 2>/dev/null)
+    [ -n "$nm" ] || continue
+    if [ "$nm" -gt "$before" ]; then
+        b=${newest##*/}
+        tmux set-option -p -t "$pane" @wt_session "${b%.jsonl}" 2>/dev/null
+        exit 0
+    fi
+done

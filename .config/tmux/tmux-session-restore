@@ -1,0 +1,128 @@
+#!/usr/bin/env bash
+
+# tmux-session-restore - bring back agent (claude/codex) sessions saved by
+# tmux-session-save. For each saved pane it re-runs the agent as a resume command
+# (claude --resume <id>, codex resume --last) in a matching window, creating the
+# window if tmux-resurrect hasn't already restored it. Run via `prefix + P`.
+
+SAVE_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/tmux/tmux-worktree"
+SAVE_FILE="$SAVE_DIR/sessions.tsv"
+WT_ACCENT="#94e2d5"
+FZF_COLORS="border:$WT_ACCENT,label:$WT_ACCENT,header:#cba6f7,prompt:#f38ba8,\
+pointer:$WT_ACCENT,marker:$WT_ACCENT,hl:$WT_ACCENT,hl+:$WT_ACCENT,\
+fg+:#cdd6f4,bg+:#313244,gutter:-1,info:#6c7086,spinner:$WT_ACCENT"
+
+die() {
+    echo "tmux-session-restore: $*" >&2
+    tmux display-message "tmux-session-restore: $*" 2>/dev/null
+    exit 1
+}
+
+[ -s "$SAVE_FILE" ] || die "no saved sessions ($SAVE_FILE). Run tmux-session-save (prefix + S) first."
+
+# claude stores sessions at ~/.claude/projects/<dir with / and . as ->/<id>.jsonl
+claude_session_file() { # <dir> <id>
+    local enc; enc=$(printf '%s' "$1" | sed 's/[/.]/-/g')
+    echo "$HOME/.claude/projects/$enc/$2.jsonl"
+}
+
+# Build a selectable list: "<session>:<window> <dir> (<agent>)" -> keep full record in col 2.
+# Mark stale claude rows (session file gone) so the user sees them.
+menu=$(while IFS=$'\t' read -r sname wname widx dir agent sid; do
+    [ -n "$agent" ] || continue
+    local_mark=""
+    if [ "$agent" = claude ] && [ -n "$sid" ] && [ ! -f "$(claude_session_file "$dir" "$sid")" ]; then
+        local_mark=" ⚠stale"
+    fi
+    label="$sname:$wname  ${dir/#$HOME/\~}  ($agent$local_mark)"
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$label" "$sname" "$wname" "$widx" "$dir" "$agent" "$sid"
+done <"$SAVE_FILE")
+
+[ -n "$menu" ] || die "no agent rows in $SAVE_FILE"
+
+# fzf multi-select; everything preselected. ESC = cancel, Enter = restore selected.
+sel=$(printf '%s\n' "$menu" | fzf --multi --height=100% --layout=reverse --no-info \
+    --delimiter=$'\t' --with-nth=1 \
+    --pointer='▌' --marker='✓ ' \
+    --prompt="󰑓 Restore: " \
+    --header="TAB: toggle · ENTER: restore selected (all selected by default)" \
+    --color="$FZF_COLORS" --bind 'load:select-all')
+[ -n "$sel" ] || exit 0
+
+CLAIMED=""   # pane ids already claimed this run (space-separated), so two rows
+             # never resume into the same window
+
+SKIPPED=""   # labels of rows skipped as stale (no session file on disk)
+
+restore_one() { # fields: sname wname widx dir agent sid (cols 2-7)
+    local sname=$1 wname=$2 widx=$3 dir=$4 agent=$5 sid=$6 target cmd
+
+    # pick the resume command
+    case $agent in
+        claude)
+            [ -n "$sid" ] || return 1
+            # claude only writes <id>.jsonl once a session has real content, so a
+            # tagged-but-empty session (opened, never used) has no file and can't be
+            # resumed. Record it as skipped rather than silently doing nothing.
+            [ -f "$(claude_session_file "$dir" "$sid")" ] || {
+                SKIPPED="$SKIPPED $sname:$widx"
+                return 1
+            }
+            cmd="claude --resume $sid" ;;
+        codex) cmd="codex resume --last" ;;
+        *) return 1 ;;
+    esac
+
+    # Find the window to resume into. Match on session + window_index: both are saved
+    # and preserved by tmux-resurrect, and the index is unique within a session (unlike
+    # the window name, which the agent process rewrites to "claude" — matching on that
+    # claimed the wrong window and spawned stray empties). Skip panes already claimed by
+    # an earlier row this run, and panes that already carry a session id.
+    target=$(tmux list-panes -a -F '#{session_name}	#{window_index}	#{pane_id}	#{@wt_session}' |
+        awk -F'\t' -v s="$sname" -v i="$widx" \
+            '$1==s && $2==i && $4=="" { print $3; exit }')
+    # don't reuse a pane another row already claimed this run
+    if [ -n "$target" ] && [[ " $CLAIMED " == *" $target "* ]]; then
+        target=""
+    fi
+
+    if [ -z "$target" ]; then
+        if tmux has-session -t "$sname" 2>/dev/null; then
+            target=$(tmux new-window -P -F '#{pane_id}' -t "$sname" -n "$wname" -c "$dir")
+        else
+            # new session: reuse its auto-created first window (don't leave it empty)
+            tmux new-session -d -s "$sname" -n "$wname" -c "$dir"
+            target=$(tmux list-panes -t "$sname" -F '#{pane_id}' | head -1)
+        fi
+    fi
+    CLAIMED="$CLAIMED $target"
+
+    # re-tag so a later save round-trips, then run the resume command
+    tmux set-option -p -t "$target" @wt_agent "$agent"
+    [ -n "$sid" ] && tmux set-option -p -t "$target" @wt_session "$sid"
+    tmux send-keys -t "$target" -l "$cmd"
+    tmux send-keys -t "$target" Enter
+}
+
+n=0
+while IFS=$'\t' read -r _label sname wname widx dir agent sid; do
+    [ -n "$agent" ] || continue
+    restore_one "$sname" "$wname" "$widx" "$dir" "$agent" "$sid" && n=$((n + 1))
+done <<<"$sel"
+
+# count skipped rows (SKIPPED is a space-separated list of session:index labels)
+skipped=0
+for _s in $SKIPPED; do skipped=$((skipped + 1)); done
+
+msg="restored $n agent session(s)"
+[ "$skipped" -gt 0 ] && msg="$msg · skipped $skipped stale (no saved transcript:$SKIPPED)"
+tmux display-message "tmux-worktree: $msg" 2>/dev/null
+echo "$msg"
+if [ "$n" -eq 0 ] && [ "$skipped" -gt 0 ]; then
+    echo
+    echo "Nothing was resumed: the saved sessions have no transcript on disk."
+    echo "claude writes a session file only after a conversation has content, so a"
+    echo "window that was opened but never used can't be restored. Start fresh there."
+    # keep the popup open so this is actually readable
+    printf '\nPress Enter to close… '; read -r _
+fi

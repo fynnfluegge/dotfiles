@@ -14,7 +14,13 @@
 .config/tmux/*
 !.config/tmux/tmux.conf
 !.config/tmux/tmux-session-finder
+!.config/tmux/tmux-session-save
+!.config/tmux/tmux-session-restore
+!.config/tmux/tmux-session-migrate
+!.config/tmux/tmux-tag-session
+!.config/tmux/AGENT-SESSIONS-RESURRECT-INTEGRATION.md
 !.config/tmux/tmux-shortcuts
+!.config/tmux/tmux-worktree
 
 !.config/vscode
 .config/vscode/*
