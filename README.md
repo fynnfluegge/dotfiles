@@ -45,17 +45,31 @@ Spin up / tear down git worktrees, each in its own tmux window with an agent run
 
 | Key          | Action                                                                 |
 | ------------ | ---------------------------------------------------------------------- |
-| `prefix + w` | New worktree + window (pick/create a branch, launch an agent)          |
+| `prefix + w` | Create a new worktree + window (pick a base branch, name it, launch an agent) |
 | `prefix + W` | Same as `w`, plus a prompt field passed to the agent as a CLI argument |
-| `prefix + g` | Jump to an existing worktree window                                    |
+| `prefix + g` | Switch to / open an existing worktree's window                         |
 | `prefix + X` | Remove the current worktree (async: window closes first, with confirm) |
 
-- Branch picker: type to fuzzy-match existing branches; **Enter** takes the highlighted
-  match (or your typed text if nothing matches), **ctrl-n** forces a new branch from what
-  you typed.
+- `w` / `W` **always create a fresh worktree** — the branch you pick or type is a *base* to
+  branch from, never a jump target (use `g` to reopen an existing worktree):
+  - **Enter** on a highlighted branch → a new branch off it with a unique name
+    (`main` → `main-a1b2`), so repeated "new from main" never collides.
+  - **ctrl-n** → a new branch named exactly as you typed (off the default base).
+  - The repo's default branch (`main`/`master`, even if it only exists as `origin/main`) is
+    always treated as a base and gets a unique name; a non-default **remote** branch is
+    checked out tracking its remote (pull down a PR branch) with its real name.
+- After picking the agent you're asked for a **tmux window name** (empty = the branch name);
+  the name is locked so the agent process can't overwrite it.
 - Worktrees are stored under `TMUX_WT_ROOT` (e.g. `~/workspace/.worktrees/<repo>/<branch>`).
   `TMUX_WT_MAIN` is exposed to `.worktree-setup` so it can symlink `node_modules` etc. from
   the main checkout.
+
+### Session switching
+
+| Key          | Action                                        |
+| ------------ | --------------------------------------------- |
+| `prefix + f` | Session finder popup (switch between sessions) |
+| `prefix + L` | Toggle to the last-used session (back-and-forth) |
 
 ### Agent-session save / restore
 
