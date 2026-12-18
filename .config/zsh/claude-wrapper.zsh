@@ -34,7 +34,11 @@ claude() {
         *" --session-id "*)
             : ;;                                  # id already captured above
         *" --resume "*)
-            : ;;                                  # id captured above
+            # id captured above only if given as `--resume <id>`. With a bare
+            # `--resume` (interactive picker) the id is unknowable here, so sid is
+            # empty and we must NOT keep a stale tag from a previous session in
+            # this pane — clear it so save backfills from the newest transcript.
+            : ;;
         *" --continue "* | *" -c "*)
             : ;;                                  # continue: no id knowable here
         *)
@@ -45,7 +49,26 @@ claude() {
     esac
 
     [ -n "$tag_agent" ] && tmux set-option -p @wt_agent claude 2>/dev/null
-    [ -n "$sid" ] && tmux set-option -p @wt_session "$sid" 2>/dev/null
+    if [ -n "$sid" ]; then
+        tmux set-option -p @wt_session "$sid" 2>/dev/null
+        command claude "${inject[@]}" "$@"
+        return
+    fi
+
+    # Unknown id (bare --resume picker, or --continue): we can't know which session
+    # claude will land on from the args. Clear any stale tag from a previous session
+    # in this pane, then spawn a detached watcher (owned by the tmux server, not this
+    # shell) that tags the pane with whichever transcript claude actually writes to.
+    # This makes save record the RIGHT id even when several sessions share one
+    # directory, where the "newest transcript" fallback alone would guess wrong.
+    tmux set-option -pu @wt_session 2>/dev/null
+    local pane projdir before
+    pane=$(tmux display-message -p '#{pane_id}' 2>/dev/null)
+    projdir="$HOME/.claude/projects/${PWD//[\/.]/-}"
+    if [ -n "$pane" ] && [ -d "$projdir" ]; then
+        before=$({ setopt local_options null_glob; stat -f %m "$projdir"/*.jsonl 2>/dev/null; } | sort -rn | head -1)
+        tmux run-shell -b "$HOME/.config/tmux/tmux-tag-session $pane ${(q)projdir} ${before:-0}" 2>/dev/null
+    fi
 
     command claude "${inject[@]}" "$@"
 }
