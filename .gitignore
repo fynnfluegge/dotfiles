@@ -17,10 +17,18 @@
 !.config/tmux/tmux-session-save
 !.config/tmux/tmux-session-restore
 !.config/tmux/tmux-session-migrate
-!.config/tmux/claude-tag-pane
 !.config/tmux/AGENT-SESSIONS-RESURRECT-INTEGRATION.md
 !.config/tmux/tmux-shortcuts
 !.config/tmux/tmux-worktree
+
+# Claude Code plugin shipping the tmux-session-tag SessionStart hook. Lives in
+# the skills dir so it auto-loads every session with no per-machine setup.
+!.claude
+.claude/*
+!.claude/skills
+.claude/skills/*
+!.claude/skills/tmux-session-tag
+!.claude/skills/tmux-session-tag/**
 
 !.config/vscode
 .config/vscode/*
