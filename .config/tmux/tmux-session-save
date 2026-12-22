@@ -45,8 +45,13 @@ used_ids=" "   # ids already assigned this run, so two untagged same-dir panes
 while IFS=$'\t' read -r sname wname widx dir agent sid; do
     [ -n "$agent" ] || continue
     if [ "$agent" = claude ]; then
-        # backfill only if not already used this run (avoid two panes -> same id)
-        if [ -z "$sid" ]; then
+        # The tagged id is usually exact (SessionStart hook). But it can be empty
+        # (pane predates the hook) or stale — e.g. a pre-compaction / superseded id
+        # that has no transcript of its own while the live conversation sits under a
+        # different id in the same cwd. In both cases fall back to the newest
+        # transcript for this cwd, which is the session actually in use. The used_ids
+        # guard stops two same-cwd panes grabbing the same transcript.
+        if [ -z "$sid" ] || [ ! -f "$(claude_session_file "$dir" "$sid")" ]; then
             cand=$(newest_session_for "$dir")
             case "$used_ids" in *" $cand "*) cand="" ;; esac
             sid=$cand
