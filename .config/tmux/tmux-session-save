@@ -5,7 +5,7 @@
 # Records one row per pane tagged with @wt_session (claude) or @wt_agent (codex), so
 # tmux-session-restore can bring each conversation back after a tmux restart - including
 # several sessions that share one directory. Tags are set by tmux-worktree's open_window
-# and by the `claude` shell wrapper. Run via `prefix + S`.
+# and by the claude SessionStart hook (.config/tmux/claude-tag-pane). Run via `prefix + S`.
 
 SAVE_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/tmux/tmux-worktree"
 SAVE_FILE="$SAVE_DIR/sessions.tsv"

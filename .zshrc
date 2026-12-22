@@ -119,5 +119,6 @@ alias c="clear"
 
 [ -f $HOME/.zshcustom ] && source $HOME/.zshcustom
 
-# tag ad-hoc `claude` runs with a session id inside tmux (for tmux-session-save/restore)
-[ -f $HOME/.config/zsh/claude-wrapper.zsh ] && source $HOME/.config/zsh/claude-wrapper.zsh
+# claude session tagging for tmux-session-save/restore is handled by the
+# SessionStart hook in ~/.claude/settings.json (.config/tmux/claude-tag-pane),
+# which records the exact session id for every start/resume/continue.
