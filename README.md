@@ -16,7 +16,7 @@
   - [tmux-vim-navigator](https://github.com/christoomey/vim-tmux-navigator)
   - [tmux-yank](https://github.com/tmux-plugins/tmux-yank)
 - [neovim](https://github.com/neovim/neovim)
-  - [nvim.config](https://github.com/fynnfluegge/nvim.config)
+  - [kickstart.nvim](https://github.com/fynnfluegge/kickstart.nvim)
 - [oh-my-zsh](https://github.com/ohmyzsh/ohmyzsh)
 - [nvm](https://github.com/nvm-sh/nvm) with npm and Node 20
 - [cargo](https://github.com/rust-lang/cargo) with latest Rust
@@ -30,6 +30,70 @@
 - [eza](https://github.com/eza-community/eza)
 - [lazygit](https://github.com/jesseduffield/lazygit)
 - [lazydocker](https://github.com/jesseduffield/lazydocker)
+
+## tmux worktree & agent sessions
+
+A set of tmux tools for running coding agents (claude / codex) in parallel on git
+worktrees, and for persisting those agent sessions across a tmux-server restart. Scripts
+live in `~/.config/tmux/`; keybindings use the tmux `prefix`.
+
+### Worktree windows
+
+Spin up / tear down git worktrees, each in its own tmux window with an agent running in it.
+
+| Key          | Action                                                                 |
+| ------------ | ---------------------------------------------------------------------- |
+| `prefix + w` | Create a new worktree + window (pick a base branch, name it, launch an agent) |
+| `prefix + g` | Switch to / open an existing worktree's window                         |
+| `prefix + X` | Remove the current worktree (asks first; discarding uncommitted changes needs an explicit choice) |
+
+- `w` **always creates a fresh worktree** — the branch you pick or type is a *base* to
+  branch from, never a jump target (use `g` to reopen an existing worktree):
+  - **Enter** on a highlighted branch → a new branch off it with a unique name
+    (`main` → `main-a1b2`), so repeated "new from main" never collides.
+  - **ctrl-n** → a new branch named exactly as you typed (off the default base).
+  - The repo's default branch (`main`/`master`, even if it only exists as `origin/main`) is
+    always treated as a base and gets a unique name; a non-default **remote** branch is
+    checked out tracking its remote (pull down a PR branch) with its real name.
+- After picking the base and the agent you're asked for a **tmux window name**
+  (empty = the branch name); the name is locked so the agent process can't overwrite it.
+  Esc at any step cancels the whole flow.
+- Worktrees are stored under `TMUX_WT_ROOT` (e.g. `~/workspace/.worktrees/<repo>/<branch>`).
+  `TMUX_WT_MAIN` is exposed to `.worktree-setup` so it can symlink `node_modules` etc. from
+  the main checkout.
+
+### Session switching
+
+| Key          | Action                                        |
+| ------------ | --------------------------------------------- |
+| `prefix + f` | Session finder popup (switch between sessions) |
+| `prefix + L` | Toggle to the last-used session (back-and-forth) |
+
+### Agent-session save / restore
+
+tmux-resurrect restores window *layout* after a server restart, but not the running agent
+conversations. These tools snapshot each agent window's exact session id and resume it —
+automatically, by hooking resurrect's own save/restore.
+
+| Key          | Action                                                      |
+| ------------ | ---------------------------------------------------------- |
+| `prefix + S` | Snapshot every tagged agent window now (between resurrect saves) |
+
+- **Restore is automatic**: the `post-restore-all` hook resumes every saved session after
+  resurrect brings the layout back (`prefix + C-r`), so there's no manual restore keybind.
+- `prefix + S` exists because continuum is off, so saves otherwise only happen on
+  `prefix + C-s` — use it to capture agents spawned since the last resurrect save.
+- Each agent pane is tagged at launch with its session id — by the worktree launcher, and
+  by the `tmux-session-tag` Claude Code plugin's `SessionStart` hook for ad-hoc `claude`.
+- Restore matches saved rows to restored windows by `session_name + window_index`, so
+  multiple agents in the **same directory** resume their *own* distinct conversations.
+- Wired into resurrect's `post-save-all` / `post-restore-all` hooks for fully automatic
+  persistence across a server restart — `prefix + S` stays as a manual "snapshot now".
+
+See **[claude-tmux-resurrect](.config/tmux/CLAUDE-TMUX-RESURRECT.md)** for the full
+design: tagging, the resurrect hooks, migration, and limitations.
+
+All keybindings are listed in the `prefix + h` shortcuts popup.
 
 ## Run dev environment with docker
 

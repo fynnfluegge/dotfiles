@@ -1,0 +1,192 @@
+#!/usr/bin/env bash
+
+# tmux-session-restore - bring back agent (claude/codex) sessions saved by
+# tmux-session-save. For each saved pane it re-runs the agent as a resume command
+# (claude --resume <id>, codex resume --last) in a matching window, creating the
+# window if tmux-resurrect hasn't already restored it.
+#
+# Driven automatically by the resurrect post-restore-all hook as `--all` (restore
+# every row, no fzf). Run with no args for the interactive fzf picker — not bound
+# to a key by default; bind it if you want manual subset-restore.
+
+. "$(dirname "${BASH_SOURCE[0]}")/tmux-agent-lib"
+
+SAVE_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/tmux/tmux-worktree"
+SAVE_FILE="$SAVE_DIR/sessions.tsv"
+WT_ACCENT="#94e2d5"
+FZF_COLORS="border:$WT_ACCENT,label:$WT_ACCENT,header:#cba6f7,prompt:#f38ba8,\
+pointer:$WT_ACCENT,marker:$WT_ACCENT,hl:$WT_ACCENT,hl+:$WT_ACCENT,\
+fg+:#cdd6f4,bg+:#313244,gutter:-1,info:#6c7086,spinner:$WT_ACCENT"
+
+die() {
+    echo "tmux-session-restore: $*" >&2
+    tmux display-message "tmux-session-restore: $*" 2>/dev/null
+    exit 1
+}
+
+SKIPPED=""   # labels of rows skipped as stale (no transcript or directory on disk)
+OPEN_N=0     # rows skipped because that agent is already open
+WAIT_TICKS=20   # half-seconds this run may spend waiting for restored shells
+
+# Restorable panes: session, window index, pane index, pane id, agent tag, session tag,
+# foreground command, directory. Empty tags are "-" (tab is IFS whitespace for read).
+list_restore_panes() {
+    tmux list-panes -a -F '#{session_name}	#{window_index}	#{pane_index}	#{pane_id}	#{?@wt_agent,#{@wt_agent},-}	#{?@wt_session,#{@wt_session},-}	#{pane_current_command}	#{pane_current_path}'
+}
+
+# Is the agent of this row already open? claude is recognised by its session id in any
+# pane. codex has no id, so by a codex tag at the saved position.
+already_open() { # sname widx pidx agent sid
+    list_restore_panes | awk -F'\t' -v s="$1" -v w="$2" -v p="$3" -v a="$4" -v id="$5" '
+        a == "claude" && $6 == id { hit = 1 }
+        a == "codex" && $5 == a && $1 == s && $2 == w && (p == "" || $3 == p) { hit = 1 }
+        END { exit !hit }'
+}
+
+# Pane at the saved position, if it is safe to type into: untagged, in the saved
+# directory and sitting at a shell. Prints "wait" when only the shell is missing.
+find_pane() { # sname widx pidx dir
+    list_restore_panes | awk -F'\t' -v s="$1" -v w="$2" -v p="$3" -v d="$4" '
+        $1 == s && $2 == w && (p == "" || $3 == p) && $5 == "-" && $6 == "-" && $8 == d {
+            if ($7 ~ /^-?(zsh|bash|sh|fish|dash|ksh|nu)$/) { print $4; found = 1; exit }
+            busy = 1
+        }
+        END { if (!found && busy) print "wait" }'
+}
+
+restore_one() { # fields: sname wname widx dir agent sid [pidx]
+    local sname=$1 wname=$2 widx=$3 dir=$4 agent=$5 sid=$6 pidx=$7 target cmd
+    [ "$sid" = - ] && sid=""
+    [ "$pidx" = - ] && pidx=""
+
+    # pick the resume command
+    case $agent in
+        claude)
+            [ -n "$sid" ] || return 1
+            # claude only writes <id>.jsonl once a session has real content, so a
+            # tagged-but-empty session (opened, never used) has no file and can't be
+            # resumed. Record it as skipped rather than silently doing nothing.
+            [ -d "$dir" ] && [ -f "$(claude_session_file "$dir" "$sid")" ] || {
+                SKIPPED="$SKIPPED $sname:$widx"
+                return 1
+            }
+            cmd="claude --resume $sid" ;;
+        codex) cmd="codex resume --last" ;;
+        *) return 1 ;;
+    esac
+
+    if already_open "$sname" "$widx" "$pidx" "$agent" "$sid"; then
+        OPEN_N=$((OPEN_N + 1))
+        return 1
+    fi
+
+    # Resume into the exact pane tmux-resurrect restored: session, window index and pane
+    # index are all saved and preserved (unlike the window name, which the agent
+    # rewrites). A pane running anything but a shell is never typed into. A shell that
+    # is still starting up may briefly show another command, so give it a moment.
+    target=$(find_pane "$sname" "$widx" "$pidx" "$dir")
+    while [ "$target" = wait ] && [ "$WAIT_TICKS" -gt 0 ]; do
+        sleep 0.5
+        WAIT_TICKS=$((WAIT_TICKS - 1))
+        target=$(find_pane "$sname" "$widx" "$pidx" "$dir")
+    done
+
+    if [ -z "$target" ] || [ "$target" = wait ]; then
+        # "=" makes tmux match the session name exactly instead of by prefix, and the
+        # ":" keeps a numeric name from being read as a window index
+        if tmux has-session -t "=$sname" 2>/dev/null; then
+            target=$(tmux new-window -d -P -F '#{pane_id}' -t "=$sname:" -n "$wname" -c "$dir")
+        else
+            target=$(tmux new-session -d -P -F '#{pane_id}' -s "$sname" -n "$wname" -c "$dir")
+        fi
+    fi
+    # without a target, send-keys would type into whatever pane is active
+    [ -n "$target" ] || return 1
+
+    # tag first: it marks the pane as taken for the following rows and for a re-run
+    tmux set-option -p -t "$target" @wt_agent "$agent"
+    [ -n "$sid" ] && tmux set-option -p -t "$target" @wt_session "$sid"
+    tmux send-keys -t "$target" -l "$cmd"
+    tmux send-keys -t "$target" Enter
+}
+
+# Build the fzf menu line for a saved row, marking stale claude rows.
+menu_line() { # sname wname widx dir agent sid [pidx]
+    local sname=$1 wname=$2 widx=$3 dir=$4 agent=$5 sid=${6:--} pidx=${7:--} local_mark="" label
+    [ -n "$agent" ] || return 1
+    if [ "$agent" = claude ] && [ "$sid" != - ] && [ ! -f "$(claude_session_file "$dir" "$sid")" ]; then
+        local_mark=" ⚠stale"
+    fi
+    label="$sname:$wname  ${dir/#$HOME/\~}  ($agent$local_mark)"
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$label" "$sname" "$wname" "$widx" "$dir" "$agent" "$sid" "$pidx"
+}
+
+# Restore a set of saved rows (read from stdin, tab-separated, with a leading
+# label column as produced by menu_line). Shared by the interactive and --all
+# paths so both go through the same restore_one + reporting logic.
+restore_rows() {
+    local _label sname wname widx dir agent sid pidx n=0 skipped=0 _s
+    while IFS=$'\t' read -r _label sname wname widx dir agent sid pidx; do
+        [ -n "$agent" ] || continue
+        restore_one "$sname" "$wname" "$widx" "$dir" "$agent" "$sid" "$pidx" && n=$((n + 1))
+    done
+    for _s in $SKIPPED; do skipped=$((skipped + 1)); done
+
+    local msg="restored $n agent session(s)"
+    [ "$OPEN_N" -gt 0 ] && msg="$msg · $OPEN_N already open"
+    [ "$skipped" -gt 0 ] && msg="$msg · skipped $skipped stale (no saved transcript:$SKIPPED)"
+    tmux display-message "tmux-worktree: $msg" 2>/dev/null
+    echo "$msg"
+    RESTORED_N=$n RESTORED_SKIPPED=$skipped
+}
+
+# Non-interactive: restore every saved row (no fzf). Used by the resurrect
+# post-restore-all hook. Safe to re-run: agents that are already open are skipped.
+restore_all() {
+    [ -s "$SAVE_FILE" ] || { echo "tmux-session-restore --all: no saved sessions"; return 0; }
+    # process substitution (not a pipe) so restore_rows runs in this shell
+    restore_rows < <(while IFS=$'\t' read -r sname wname widx dir agent sid pidx; do
+        menu_line "$sname" "$wname" "$widx" "$dir" "$agent" "$sid" "$pidx"
+    done <"$SAVE_FILE")
+}
+
+main() {
+    [ -s "$SAVE_FILE" ] || die "no saved sessions ($SAVE_FILE). Run tmux-session-save (prefix + S) first."
+
+    local menu sel
+    menu=$(while IFS=$'\t' read -r sname wname widx dir agent sid pidx; do
+        menu_line "$sname" "$wname" "$widx" "$dir" "$agent" "$sid" "$pidx"
+    done <"$SAVE_FILE")
+
+    [ -n "$menu" ] || die "no agent rows in $SAVE_FILE"
+
+    # fzf multi-select; everything preselected. ESC = cancel, Enter = restore selected.
+    sel=$(printf '%s\n' "$menu" | fzf --multi --height=100% --layout=reverse --no-info \
+        --delimiter=$'\t' --with-nth=1 \
+        --pointer='▌' --marker='✓ ' \
+        --prompt="󰑓 Restore: " \
+        --header="TAB: toggle · ENTER: restore selected (all selected by default)" \
+        --color="$FZF_COLORS" --bind 'load:select-all')
+    [ -n "$sel" ] || exit 0
+
+    # not piped: restore_rows must set RESTORED_* in this shell, not a subshell
+    restore_rows <<<"$sel"
+
+    if [ "${RESTORED_N:-0}" -eq 0 ] && [ "${RESTORED_SKIPPED:-0}" -gt 0 ]; then
+        echo
+        echo "Nothing was resumed: the saved sessions have no transcript on disk."
+        echo "claude writes a session file only after a conversation has content, so a"
+        echo "window that was opened but never used can't be restored. Start fresh there."
+        # keep the popup open so this is actually readable
+        printf '\nPress Enter to close… '; read -r _
+    fi
+}
+
+# Run only when executed directly, not when sourced (tests source this file to
+# exercise restore_one / restore_all / menu_line / claude_session_file).
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+    case "$1" in
+        --all | -a) restore_all ;;   # non-interactive: restore every saved row (resurrect hook)
+        *) main ;;
+    esac
+fi

@@ -1,0 +1,8 @@
+{
+  "name": "tmux-session-tag",
+  "version": "1.0.0",
+  "description": "Tag the tmux pane a Claude session runs in with its exact session id, so tmux-session-save/restore can resume each conversation after a tmux-server restart.",
+  "author": {
+    "name": "fynnfluegge"
+  }
+}

@@ -117,8 +117,13 @@ alias tn='tmux new-session -s $(basename "$PWD")'
 alias gitmergeconflicts="git mergetool --no-prompt --tool=vimdiff"
 alias c="clear"
 
+# private, machine-specific config (.zcustomaliases is the old name)
 [ -f $HOME/.zcustomaliases ] && source $HOME/.zcustomaliases
+[ -f $HOME/.zshcustom ] && source $HOME/.zshcustom
 
+# claude session tagging for tmux-session-save/restore is handled by the
+# SessionStart hook of the tmux-session-tag plugin (.claude/skills/tmux-session-tag),
+# which records the exact session id for every start/resume/continue.
 
 # Added by Antigravity CLI installer
 export PATH="$HOME/.local/bin:$PATH"
