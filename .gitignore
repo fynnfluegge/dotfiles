@@ -21,7 +21,7 @@
 !.config/tmux/tmux-session-save
 !.config/tmux/tmux-session-restore
 !.config/tmux/tmux-session-migrate
-!.config/tmux/AGENT-SESSIONS.md
+!.config/tmux/AGENT-TMUX-RESURRECT.md
 !.config/tmux/tmux-shortcuts
 !.config/tmux/tmux-worktree
 !.config/tmux/tests
