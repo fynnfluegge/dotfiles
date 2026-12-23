@@ -84,3 +84,37 @@ run_migrate_dry() { HOME="$FAKE_HOME" "$SCRIPTS/tmux-session-migrate" --dry-run;
     [[ "$output" == *"WARN  %1"* ]]
     [[ "$output" == *"skip  %2"* ]]
 }
+
+@test "uses claude's own record of the running session instead of guessing" {
+    # %1 runs the OLDER conversation, so guessing by recency would swap the two
+    make_transcript "$FAKE_HOME" "old-1111"
+    touch -t 202001010000 "$(find "$FAKE_HOME/.claude" -name old-1111.jsonl)"
+    make_transcript "$FAKE_HOME" "new-2222"
+    mpane %1 "$FAKE_HOME" claude ""
+    mpane %2 "$FAKE_HOME" claude ""
+    session_record 1001 old-1111
+    session_record 1002 new-2222
+    run run_migrate_dry
+    [[ "$output" == *"plan  %1 "*"-> old-1111"*"plan  %2 "*"-> new-2222"* ]]
+    [[ "$output" != *"guess"* ]]
+}
+
+@test "marks guesses, and never guesses an id recorded for a later pane" {
+    make_transcript "$FAKE_HOME" "other-1111"
+    touch -t 202001010000 "$(find "$FAKE_HOME/.claude" -name other-1111.jsonl)"
+    make_transcript "$FAKE_HOME" "recorded-2222"
+    mpane %1 "$FAKE_HOME" claude ""
+    mpane %2 "$FAKE_HOME" claude ""
+    session_record 1002 recorded-2222
+    run run_migrate_dry
+    [[ "$output" == *"plan  %1 "*"-> other-1111  (guess)"* ]]
+}
+
+@test "corrects a tag that disagrees with the record" {
+    make_transcript "$FAKE_HOME" "wrong-1111"
+    make_transcript "$FAKE_HOME" "right-2222"
+    mpane %1 "$FAKE_HOME" claude wrong-1111
+    session_record 1001 right-2222
+    run run_migrate_dry
+    [[ "$output" == *"plan  %1 "*"-> right-2222"* ]]
+}

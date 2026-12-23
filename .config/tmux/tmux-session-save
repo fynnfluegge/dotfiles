@@ -40,8 +40,9 @@ panes=$(tmux list-panes -a -F \
 # below can never take the conversation of another pane, whatever their order.
 used_ids=" "
 while IFS=$'\t' read -r _ _ _ dir agent sid _ tty; do
-    [ "$agent" = claude ] && [ "$sid" != - ] || continue
-    [ -n "$(agent_age "$tty" claude)" ] || continue
+    [ "$agent" = claude ] && [ -n "$(agent_age "$tty" claude)" ] || continue
+    rec=$(recorded_session "$tty")
+    sid=${rec:-$sid}
     [ -f "$(claude_session_file "$dir" "$sid")" ] && used_ids="$used_ids$sid "
 done <<<"$panes"
 
@@ -68,7 +69,12 @@ while IFS=$'\t' read -r sname wname widx dir agent sid pidx tty; do
     age=$(agent_age "$tty" "$agent")
     [ -n "$age" ] || continue
     if [ "$agent" = claude ]; then
-        if [ "$sid" = - ]; then
+        rec=$(recorded_session "$tty")
+        if [ -n "$rec" ]; then
+            # claude's own record is exact, so never guess: no transcript = nothing to resume
+            sid=$rec
+            [ -f "$(claude_session_file "$dir" "$sid")" ] || sid=""
+        elif [ "$sid" = - ]; then
             # started with --continue before the hook could tag it
             sid=$(backfill_id "$dir")
         elif [ ! -f "$(claude_session_file "$dir" "$sid")" ]; then

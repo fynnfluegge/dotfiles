@@ -195,3 +195,25 @@ old_snapshot() { # snapshot written before the current tmux server started
     run run_save
     [ ! -s "$SAVE_FILE" ]
 }
+
+# --- save: claude's own record of the running session ------------------------
+
+@test "save prefers the recorded session over a missing or outdated tag" {
+    make_transcript "$FAKE_HOME" "real-1111"
+    touch -t 202001010000 "$(find "$FAKE_HOME/.claude" -name real-1111.jsonl)"
+    make_transcript "$FAKE_HOME" "newer-2222"
+    pane_row home claude 2 "$FAKE_HOME" claude newer-2222
+    session_record 1001 real-1111
+    run run_save
+    grep -q "real-1111" "$SAVE_FILE"
+    lacks -q "newer-2222" "$SAVE_FILE"
+}
+
+@test "save doesn't guess when the recorded session has no transcript yet" {
+    make_transcript "$FAKE_HOME" "other-1111"
+    pane_row home claude 2 "$FAKE_HOME" claude ""
+    session_record 1001 brand-new
+    run run_save
+    [[ "$output" == *"skipped 1"* ]]
+    [ ! -s "$SAVE_FILE" ]
+}

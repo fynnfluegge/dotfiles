@@ -114,9 +114,11 @@ your shell or respawning claude:
 ~/.config/tmux/tmux-session-migrate             # apply tags
 ```
 
-Then `prefix + S` to persist them. It assigns each pane the most recent session
-file for its cwd (recency-paired when several panes share a directory) and is
-idempotent.
+Then `prefix + S` to persist them. The session of each pane is looked up in claude's own
+record of running processes (`~/.claude/sessions/<pid>.json`). That is an internal file,
+so if it is missing the script falls back to the most recent unused session of the pane's
+directory and marks the line with `(guess)`: check those, they can be swapped when
+several panes share a directory. Running it again is safe and corrects wrong tags.
 
 ## Limitations
 

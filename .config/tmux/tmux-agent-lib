@@ -22,11 +22,11 @@ sessions_for() { # <dir> -> transcript ids for that directory, newest first
     done
 }
 
-# Agents running right now, one "<tty> <claude|codex> <age in seconds>" per process.
+# Agents running right now, one "<tty> <claude|codex> <age in seconds> <pid>" per process.
 # The process list is used because #{pane_current_command} is unreliable: natively
 # installed claude shows up there as its version number (e.g. 2.1.347).
 running_agents() {
-    ps -A -o tty=,etime=,args= 2>/dev/null | awk '
+    ps -A -o pid=,tty=,etime=,args= 2>/dev/null | awk '
         function base(p) { sub(/^.*\//, "", p); return p }
         function age(e,   n, t, d) {            # [[dd-]hh:]mm:ss -> seconds
             d = 0
@@ -35,17 +35,33 @@ running_agents() {
             return d * 86400 + (n == 3 ? t[1] * 3600 + t[2] * 60 + t[3] : t[1] * 60 + t[2])
         }
         {
-            name = base($3)
-            if (name ~ /^(node|bun|deno|bash|sh)$/) name = base($4)   # script installs
-            if (name == "claude" || name == "codex") print $1, name, age($2)
+            name = base($4)
+            if (name ~ /^(node|bun|deno|bash|sh)$/) name = base($5)   # script installs
+            if (name == "claude" || name == "codex") print $2, name, age($3), $1
         }'
 }
 
-# Age of the oldest <agent> on a pane tty; prints nothing when it isn't running.
+# "<age> <pid>" of the oldest <agent> on a pane tty; prints nothing when it isn't running.
 # Reads $AGENTS, which callers set to the output of running_agents.
-agent_age() { # <pane_tty> <agent>
+agent_proc_info() { # <pane_tty> <agent>
     awk -v t="${1#/dev/}" -v a="$2" \
-        '$1 == t && $2 == a && $3 >= max { max = $3; found = 1 } END { if (found) print max + 0 }' <<<"$AGENTS"
+        '$1 == t && $2 == a && (!found || $3 > max) { max = $3; pid = $4; found = 1 }
+         END { if (found) print max, pid }' <<<"$AGENTS"
+}
+
+agent_age() { # <pane_tty> <agent>
+    local info; info=$(agent_proc_info "$1" "$2")
+    printf '%s' "${info% *}"
+}
+
+# The session id claude itself recorded for the process on a pane tty, from
+# ~/.claude/sessions/<pid>.json. That is exact, but an internal file of claude: prints
+# nothing when it is missing or looks different, and callers fall back to other ways.
+recorded_session() { # <pane_tty>
+    local info; info=$(agent_proc_info "$1" claude)
+    [ -n "$info" ] || return 0
+    sed -n 's/.*"sessionId"[[:space:]]*:[[:space:]]*"\([A-Za-z0-9_-]*\)".*/\1/p' \
+        "$HOME/.claude/sessions/${info#* }.json" 2>/dev/null | head -1
 }
 
 file_mtime() { # GNU stat first: BSD stat rejects -c without printing anything

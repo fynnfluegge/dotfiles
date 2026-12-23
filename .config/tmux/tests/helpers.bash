@@ -93,7 +93,7 @@ STUB
 }
 
 # --- ps stub ---------------------------------------------------------------
-# With fixture rows (agent_proc) it answers the scripts' `ps -A -o tty=,etime=,args=`.
+# With fixture rows (agent_proc) it answers the scripts' `ps -A -o pid=,tty=,etime=,args=`.
 # Otherwise it passes through to the real ps, but cuts the process tree at the bats
 # process, so the result doesn't depend on whether the suite itself runs under claude.
 install_ps_stub() {
@@ -107,8 +107,13 @@ esac
 STUB
     chmod +x "$STUB_BIN/ps"
 }
-agent_proc() { # <tty> <etime> <args>
-    printf '%s %s %s\n' "$1" "$2" "$3" >>"$PROCS_FIXTURE"
+agent_proc() { # <tty> <etime> <args>; the pid is 1000 + the number in the tty
+    printf '%s %s %s %s\n' "$((1000 + ${1#ttys}))" "$1" "$2" "$3" >>"$PROCS_FIXTURE"
+}
+session_record() { # <pid> <id>: what claude writes for a running process
+    mkdir -p "$FAKE_HOME/.claude/sessions"
+    printf '{"pid":%s,"sessionId":"%s","cwd":"/x","startedAt":1}' "$1" "$2" \
+        >"$FAKE_HOME/.claude/sessions/$1.json"
 }
 
 # --- fake claude transcripts ----------------------------------------------

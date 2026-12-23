@@ -34,5 +34,5 @@ suite sources them to call individual functions directly.
 | Branch resolution, unique naming, worktree create/remove, nothing lost on remove | `test_worktree.bats` |
 | save: capture / skip-empty / backfill empty+stale / codex / no-dup / quit agents / unrestored snapshot | `test_session_save.bats` |
 | restore: targeting by session+window+pane, shell check, re-run, stale-check, re-tag, codex, menu marks | `test_session_restore.bats` |
-| migrate: dry-run plan, recency pairing, skip-tagged, no-op | `test_session_migrate.bats` |
+| migrate: dry-run plan, recorded session, recency guess, skip-tagged, no-op | `test_session_migrate.bats` |
 | plugin hooks: tag on start, clear on end, ignore nested claude | `test_plugin_hook.bats` |
