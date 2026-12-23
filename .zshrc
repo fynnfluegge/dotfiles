@@ -120,7 +120,7 @@ alias c="clear"
 [ -f $HOME/.zshcustom ] && source $HOME/.zshcustom
 
 # claude session tagging for tmux-session-save/restore is handled by the
-# SessionStart hook in ~/.claude/settings.json (.config/tmux/claude-tag-pane),
+# SessionStart hook of the tmux-session-tag plugin (.claude/skills/tmux-session-tag),
 # which records the exact session id for every start/resume/continue.
 
 # Added by Antigravity CLI installer
