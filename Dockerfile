@@ -22,7 +22,6 @@ RUN apt-get update && apt-get install -y \
 
 RUN apt-get update && apt-get install -y \
     tmux \
-    neovim \
     zsh \
     jq \
     bat \
@@ -87,8 +86,15 @@ RUN apt-get update && apt-get install -y \
     && rm -rf /var/lib/apt/lists/*
 # -------------------------------------------------------- #
 
+# ------------------- Install Neovim ------------------- #
+# The config needs Neovim >= 0.11 (vim.lsp.config), Ubuntu 24.04 only ships 0.9
+RUN ARCH=$(uname -m | sed 's/aarch64/arm64/') \
+    && curl -fsSL https://github.com/neovim/neovim/releases/download/stable/nvim-linux-$ARCH.tar.gz \
+    | tar -xz -C /opt \
+    && ln -s /opt/nvim-linux-$ARCH/bin/nvim /usr/local/bin/nvim
+
 # Clone Neovim configuration from GitHub
-RUN git clone https://github.com/fynnfluegge/astronvim.config $HOME/.config/nvim
+RUN git clone https://github.com/fynnfluegge/kickstart.nvim $HOME/.config/nvim
 
 # ------------------- Install Oh My Zsh ------------------- #
 RUN sh -c "$(curl -fsSL https://raw.githubusercontent.com/ohmyzsh/ohmyzsh/master/tools/install.sh)"

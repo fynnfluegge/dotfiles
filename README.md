@@ -16,7 +16,7 @@
   - [tmux-vim-navigator](https://github.com/christoomey/vim-tmux-navigator)
   - [tmux-yank](https://github.com/tmux-plugins/tmux-yank)
 - [neovim](https://github.com/neovim/neovim)
-  - [nvim.config](https://github.com/fynnfluegge/nvim.config)
+  - [kickstart.nvim](https://github.com/fynnfluegge/kickstart.nvim)
 - [oh-my-zsh](https://github.com/ohmyzsh/ohmyzsh)
 - [nvm](https://github.com/nvm-sh/nvm) with npm and Node 20
 - [cargo](https://github.com/rust-lang/cargo) with latest Rust
@@ -45,7 +45,7 @@ Spin up / tear down git worktrees, each in its own tmux window with an agent run
 | ------------ | ---------------------------------------------------------------------- |
 | `prefix + w` | Create a new worktree + window (pick a base branch, name it, launch an agent) |
 | `prefix + g` | Switch to / open an existing worktree's window                         |
-| `prefix + X` | Remove the current worktree (native menu, Remove preselected, Esc cancels) |
+| `prefix + X` | Remove the current worktree (asks first; discarding uncommitted changes needs an explicit choice) |
 
 - `w` **always creates a fresh worktree** — the branch you pick or type is a *base* to
   branch from, never a jump target (use `g` to reopen an existing worktree):
