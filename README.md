@@ -74,34 +74,23 @@ Spin up / tear down git worktrees, each in its own tmux window with an agent run
 ### Agent-session save / restore
 
 tmux-resurrect restores window *layout* after a server restart, but not the running agent
-conversations. These tools snapshot each agent window's exact session id and resume it.
+conversations. These tools snapshot each agent window's exact session id and resume it —
+automatically, by hooking resurrect's own save/restore, or manually.
 
 | Key          | Action                                                      |
 | ------------ | ---------------------------------------------------------- |
 | `prefix + S` | Save a snapshot of every tagged agent window               |
 | `prefix + P` | Restore agent sessions (fzf multi-select, all preselected) |
 
-- Each agent pane is tagged at launch with its session id (`claude --session-id <uuid>`),
-  via the worktree launcher and the `claude` shell wrapper (`~/.config/zsh/claude-wrapper.zsh`).
+- Each agent pane is tagged at launch with its session id — by the worktree launcher, and
+  by the `tmux-session-tag` Claude Code plugin's `SessionStart` hook for ad-hoc `claude`.
 - Restore matches saved rows to restored windows by `session_name + window_index`, so
   multiple agents in the **same directory** resume their *own* distinct conversations.
-- Snapshot file: `${XDG_DATA_HOME:-~/.local/share}/tmux/tmux-worktree/sessions.tsv`.
+- Wired into resurrect's `post-save-all` / `post-restore-all` hooks for fully automatic
+  persistence across a server restart — `prefix + S` / `prefix + P` stay as the manual path.
 
-### Migrating already-running sessions
-
-To tag claude sessions that were already running before this landed — without reloading your
-shell or respawning claude:
-
-```
-~/.config/tmux/tmux-session-migrate --dry-run   # show the plan
-~/.config/tmux/tmux-session-migrate             # apply tags
-```
-
-Then `prefix + S` to persist them. It assigns each pane the most recent session file for its
-cwd (recency-paired when several panes share a directory) and is idempotent.
-
-> Planned: wiring save/restore into tmux-resurrect's hooks for fully automatic persistence —
-> see [`AGENT-SESSIONS-RESURRECT-INTEGRATION.md`](.config/tmux/AGENT-SESSIONS-RESURRECT-INTEGRATION.md).
+See **[Agent sessions + tmux-resurrect](.config/tmux/AGENT-SESSIONS.md)** for the full
+design: tagging, the resurrect hooks, migration, and limitations.
 
 All keybindings are listed in the `prefix + h` shortcuts popup.
 
