@@ -8,8 +8,6 @@ after a restart, but it does **not** bring back the running agent process or its
 conversation. These tools fill that gap: they snapshot each agent window's exact
 session id and resume it into the restored window.
 
-Back to the [main README](../../README.md).
-
 ## The pieces
 
 | Component | Role |
