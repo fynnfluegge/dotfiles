@@ -32,10 +32,6 @@ export NVM_DIR="$HOME/.nvm"
 
 [ -f "$HOME/.cargo/env" ] && source "$HOME/.cargo/env"
 
-# Conda / mamba (makes the commands available without activating base)
-[ -f "$HOME/miniforge3/etc/profile.d/conda.sh" ] && . "$HOME/miniforge3/etc/profile.d/conda.sh"
-[ -f "$HOME/miniforge3/etc/profile.d/mamba.sh" ] && . "$HOME/miniforge3/etc/profile.d/mamba.sh"
-
 # Luarocks
 export PATH=$PATH:~/.luarocks/bin
 
