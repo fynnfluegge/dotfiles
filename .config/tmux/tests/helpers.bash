@@ -2,14 +2,22 @@
 # Shared helpers for the tmux-worktree / agent-session test suite.
 #
 # Strategy:
-#  - SCRIPTS points at ~/.config/tmux (the scripts under test).
+#  - SCRIPTS points at the scripts under test (the dir ABOVE tests/), resolved
+#    relative to the test file so this works both in-repo and when the dotfiles
+#    are checked out at an arbitrary path (e.g. CI), not only when $HOME is the
+#    repo root.
 #  - Each test gets an isolated $TEST_TMP: a throwaway git repo, a fake HOME for
 #    ~/.claude/projects, and a stub bin dir prepended to PATH so `tmux`, `claude`
 #    and friends are captured instead of touching your real environment.
 #  - tmux is stubbed by a recording script that logs calls and answers a few
 #    queries from fixture files, so save/restore/migrate logic can run headless.
 
-SCRIPTS="$HOME/.config/tmux"
+# .config/tmux (parent of tests/). BATS_TEST_DIRNAME is the dir of the .bats file.
+SCRIPTS="$(cd "${BATS_TEST_DIRNAME:-$(dirname "${BASH_SOURCE[0]}")}/.." && pwd)"
+# repo root = two levels above .config/tmux, i.e. the dotfiles checkout root.
+REPO_ROOT="$(cd "$SCRIPTS/../.." && pwd)"
+# the tmux-session-tag plugin hook, resolved from the repo root (not $HOME).
+HOOK_SCRIPT="$REPO_ROOT/.claude/skills/tmux-session-tag/scripts/tag-pane.sh"
 
 # --- isolation -------------------------------------------------------------
 

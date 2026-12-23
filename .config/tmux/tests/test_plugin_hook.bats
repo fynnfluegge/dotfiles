@@ -5,9 +5,7 @@
 
 load helpers
 
-HOOK="$HOME/.claude/skills/tmux-session-tag/scripts/tag-pane.sh"
-
-setup() { setup_sandbox; }
+setup() { setup_sandbox; HOOK="$HOOK_SCRIPT"; }
 teardown() { teardown_sandbox; }
 
 run_hook() { TMUX_PANE="$1" CLAUDE_CODE_SESSION_ID="$2" "$HOOK"; }
