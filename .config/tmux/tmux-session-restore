@@ -89,10 +89,39 @@ menu_line() { # sname wname widx dir agent sid
     printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$label" "$sname" "$wname" "$widx" "$dir" "$agent" "$sid"
 }
 
+# Restore a set of saved rows (read from stdin, tab-separated, with a leading
+# label column as produced by menu_line). Shared by the interactive and --all
+# paths so both go through the same restore_one + reporting logic.
+restore_rows() {
+    local _label sname wname widx dir agent sid n=0 skipped=0 _s
+    while IFS=$'\t' read -r _label sname wname widx dir agent sid; do
+        [ -n "$agent" ] || continue
+        restore_one "$sname" "$wname" "$widx" "$dir" "$agent" "$sid" && n=$((n + 1))
+    done
+    for _s in $SKIPPED; do skipped=$((skipped + 1)); done
+
+    local msg="restored $n agent session(s)"
+    [ "$skipped" -gt 0 ] && msg="$msg · skipped $skipped stale (no saved transcript:$SKIPPED)"
+    tmux display-message "tmux-worktree: $msg" 2>/dev/null
+    echo "$msg"
+    RESTORED_N=$n RESTORED_SKIPPED=$skipped
+}
+
+# Non-interactive: restore every saved row (no fzf). Used by the resurrect
+# post-restore-all hook. Safe to re-run — restore_one only targets panes whose
+# @wt_session is empty, so an already-resumed session is skipped.
+restore_all() {
+    [ -s "$SAVE_FILE" ] || { echo "tmux-session-restore --all: no saved sessions"; return 0; }
+    # process substitution (not a pipe) so restore_rows runs in this shell
+    restore_rows < <(while IFS=$'\t' read -r sname wname widx dir agent sid; do
+        menu_line "$sname" "$wname" "$widx" "$dir" "$agent" "$sid"
+    done <"$SAVE_FILE")
+}
+
 main() {
     [ -s "$SAVE_FILE" ] || die "no saved sessions ($SAVE_FILE). Run tmux-session-save (prefix + S) first."
 
-    local menu sel n skipped _s
+    local menu sel
     menu=$(while IFS=$'\t' read -r sname wname widx dir agent sid; do
         menu_line "$sname" "$wname" "$widx" "$dir" "$agent" "$sid"
     done <"$SAVE_FILE")
@@ -108,21 +137,10 @@ main() {
         --color="$FZF_COLORS" --bind 'load:select-all')
     [ -n "$sel" ] || exit 0
 
-    n=0
-    while IFS=$'\t' read -r _label sname wname widx dir agent sid; do
-        [ -n "$agent" ] || continue
-        restore_one "$sname" "$wname" "$widx" "$dir" "$agent" "$sid" && n=$((n + 1))
-    done <<<"$sel"
+    # not piped: restore_rows must set RESTORED_* in this shell, not a subshell
+    restore_rows <<<"$sel"
 
-    # count skipped rows (SKIPPED is a space-separated list of session:index labels)
-    skipped=0
-    for _s in $SKIPPED; do skipped=$((skipped + 1)); done
-
-    local msg="restored $n agent session(s)"
-    [ "$skipped" -gt 0 ] && msg="$msg · skipped $skipped stale (no saved transcript:$SKIPPED)"
-    tmux display-message "tmux-worktree: $msg" 2>/dev/null
-    echo "$msg"
-    if [ "$n" -eq 0 ] && [ "$skipped" -gt 0 ]; then
+    if [ "${RESTORED_N:-0}" -eq 0 ] && [ "${RESTORED_SKIPPED:-0}" -gt 0 ]; then
         echo
         echo "Nothing was resumed: the saved sessions have no transcript on disk."
         echo "claude writes a session file only after a conversation has content, so a"
@@ -132,8 +150,11 @@ main() {
     fi
 }
 
-# Run the interactive flow only when executed directly, not when sourced (tests
-# source this file to exercise restore_one / menu_line / claude_session_file).
+# Run only when executed directly, not when sourced (tests source this file to
+# exercise restore_one / restore_all / menu_line / claude_session_file).
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
-    main
+    case "$1" in
+        --all | -a) restore_all ;;   # non-interactive: restore every saved row (resurrect hook)
+        *) main ;;
+    esac
 fi

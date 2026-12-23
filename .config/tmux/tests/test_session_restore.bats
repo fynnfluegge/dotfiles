@@ -10,6 +10,7 @@ setup() {
     export HOME="$FAKE_HOME"   # so claude_session_file resolves under the sandbox
     source "$SCRIPTS/tmux-session-restore"
     CLAIMED=""; SKIPPED=""
+    mkdir -p "$SAVE_DIR"   # so restore_all's SAVE_FILE is writable
 }
 teardown() { teardown_sandbox; }
 
@@ -87,4 +88,49 @@ teardown() { teardown_sandbox; }
     make_transcript "$FAKE_HOME" "live-1234"
     run menu_line home claude 2 "$FAKE_HOME" claude live-1234
     [[ "$output" != *"stale"* ]]
+}
+
+# --- restore_all: non-interactive path (resurrect post-restore-all hook) ----
+
+@test "restore_all resumes every live row in the save file" {
+    make_transcript "$FAKE_HOME" "live-aaaa"
+    make_transcript "$FAKE_HOME" "live-bbbb"
+    # two saved rows, both in the same dir, distinct ids (the hard case)
+    printf 'home\twork\t2\t%s\tclaude\tlive-aaaa\n' "$FAKE_HOME" >"$SAVE_FILE"
+    printf 'home\twork\t3\t%s\tclaude\tlive-bbbb\n' "$FAKE_HOME" >>"$SAVE_FILE"
+    # panes for both window indexes, empty tags so they can be targeted
+    printf 'home\t2\t%%50\t\nhome\t3\t%%51\t\n' >"$PANES_FIXTURE"
+    run restore_all
+    [ "$status" -eq 0 ]
+    grep -q "claude --resume live-aaaa" "$TMUX_LOG"
+    grep -q "claude --resume live-bbbb" "$TMUX_LOG"
+}
+
+@test "restore_all skips stale rows but restores live ones" {
+    make_transcript "$FAKE_HOME" "live-aaaa"   # bbbb has no transcript -> stale
+    printf 'home\twork\t2\t%s\tclaude\tlive-aaaa\n' "$FAKE_HOME" >"$SAVE_FILE"
+    printf 'home\twork\t3\t%s\tclaude\tghost-bbbb\n' "$FAKE_HOME" >>"$SAVE_FILE"
+    printf 'home\t2\t%%50\t\nhome\t3\t%%51\t\n' >"$PANES_FIXTURE"
+    run restore_all
+    [ "$status" -eq 0 ]
+    grep -q "claude --resume live-aaaa" "$TMUX_LOG"
+    ! grep -q "ghost-bbbb" "$TMUX_LOG"
+}
+
+@test "restore_all is a no-op with no save file" {
+    rm -f "$SAVE_FILE"
+    run restore_all
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"no saved sessions"* ]]
+}
+
+@test "restore_all does not re-resume a pane that already carries a session id" {
+    make_transcript "$FAKE_HOME" "live-aaaa"
+    printf 'home\twork\t2\t%s\tclaude\tlive-aaaa\n' "$FAKE_HOME" >"$SAVE_FILE"
+    # the only matching pane is already tagged -> no empty-tag target -> new-window path
+    printf 'home\t2\t%%50\talready-tagged\n' >"$PANES_FIXTURE"
+    run restore_all
+    [ "$status" -eq 0 ]
+    # it should NOT have sent a resume to the already-tagged pane %50
+    ! grep -q "send-keys -t %50" "$TMUX_LOG"
 }
