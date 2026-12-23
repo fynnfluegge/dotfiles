@@ -87,9 +87,6 @@ if [ -d "$VSCODE_USER_DIR" ]; then
   unset _file
 fi
 
-# Enable zoxide shell
-(( $+commands[zoxide] )) && eval "$(zoxide init zsh)"
-
 # only show last dir in prompt
 # function zsh_directory_name() {
 #   emulate -L zsh
