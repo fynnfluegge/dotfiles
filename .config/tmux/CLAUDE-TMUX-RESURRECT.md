@@ -1,4 +1,4 @@
-# Claude sessions + tmux-resurrect
+# claude-tmux-resurrect
 
 How coding-agent (claude / codex) conversations are persisted across a
 tmux-server restart, on top of [tmux-resurrect](https://github.com/tmux-plugins/tmux-resurrect).

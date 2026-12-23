@@ -90,7 +90,7 @@ automatically, by hooking resurrect's own save/restore.
 - Wired into resurrect's `post-save-all` / `post-restore-all` hooks for fully automatic
   persistence across a server restart — `prefix + S` stays as a manual "snapshot now".
 
-See **[Claude sessions + tmux-resurrect](.config/tmux/CLAUDE-TMUX-RESURRECT.md)** for the full
+See **[claude-tmux-resurrect](.config/tmux/CLAUDE-TMUX-RESURRECT.md)** for the full
 design: tagging, the resurrect hooks, migration, and limitations.
 
 All keybindings are listed in the `prefix + h` shortcuts popup.
