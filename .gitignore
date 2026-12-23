@@ -1,6 +1,10 @@
 *
 
 !.gitignore
+!.github
+.github/*
+!.github/workflows
+!.github/workflows/*
 !.zshrc
 !.zprofile
 !.p10k.zsh

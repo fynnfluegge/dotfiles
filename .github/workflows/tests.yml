@@ -1,0 +1,42 @@
+name: tests
+
+on:
+  push:
+    branches: ["**"]
+    paths:
+      - ".config/tmux/**"
+      - ".claude/skills/tmux-session-tag/**"
+      - ".github/workflows/tests.yml"
+  pull_request:
+    paths:
+      - ".config/tmux/**"
+      - ".claude/skills/tmux-session-tag/**"
+      - ".github/workflows/tests.yml"
+  workflow_dispatch: {}
+
+jobs:
+  bats:
+    name: tmux worktree / agent-session tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install bats + tmux
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bats tmux
+
+      - name: Shell syntax check
+        run: |
+          for f in \
+            .config/tmux/tmux-worktree \
+            .config/tmux/tmux-session-save \
+            .config/tmux/tmux-session-restore \
+            .config/tmux/tmux-session-migrate \
+            .claude/skills/tmux-session-tag/scripts/tag-pane.sh; do
+            echo "bash -n $f"
+            bash -n "$f"
+          done
+
+      - name: Run test suite
+        run: bats .config/tmux/tests/
