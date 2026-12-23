@@ -542,11 +542,15 @@ kill_worktree_window() { # kill a window, keeping its session alive if it's the 
     tmux kill-window -t "$w"
 }
 
-case $1 in
-    new) shift; cmd_new "$@" ;;
-    switch) shift; cmd_switch "$@" ;;
-    remove) shift; cmd_remove "$@" ;;
-    _preview) shift; cmd_preview "$@" ;;
-    _do_remove) shift; cmd_do_remove "$@" ;;
-    *) sed -n '3,9p' "$SELF" | sed 's/^# \{0,1\}//'; exit 1 ;;
-esac
+# Dispatch only when executed directly, not when sourced (e.g. by the test suite,
+# which sources this file to exercise individual functions).
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+    case $1 in
+        new) shift; cmd_new "$@" ;;
+        switch) shift; cmd_switch "$@" ;;
+        remove) shift; cmd_remove "$@" ;;
+        _preview) shift; cmd_preview "$@" ;;
+        _do_remove) shift; cmd_do_remove "$@" ;;
+        *) sed -n '3,9p' "$SELF" | sed 's/^# \{0,1\}//'; exit 1 ;;
+    esac
+fi

@@ -18,40 +18,14 @@ die() {
     exit 1
 }
 
-[ -s "$SAVE_FILE" ] || die "no saved sessions ($SAVE_FILE). Run tmux-session-save (prefix + S) first."
-
 # claude stores sessions at ~/.claude/projects/<dir with / and . as ->/<id>.jsonl
 claude_session_file() { # <dir> <id>
     local enc; enc=$(printf '%s' "$1" | sed 's/[/.]/-/g')
     echo "$HOME/.claude/projects/$enc/$2.jsonl"
 }
 
-# Build a selectable list: "<session>:<window> <dir> (<agent>)" -> keep full record in col 2.
-# Mark stale claude rows (session file gone) so the user sees them.
-menu=$(while IFS=$'\t' read -r sname wname widx dir agent sid; do
-    [ -n "$agent" ] || continue
-    local_mark=""
-    if [ "$agent" = claude ] && [ -n "$sid" ] && [ ! -f "$(claude_session_file "$dir" "$sid")" ]; then
-        local_mark=" ⚠stale"
-    fi
-    label="$sname:$wname  ${dir/#$HOME/\~}  ($agent$local_mark)"
-    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$label" "$sname" "$wname" "$widx" "$dir" "$agent" "$sid"
-done <"$SAVE_FILE")
-
-[ -n "$menu" ] || die "no agent rows in $SAVE_FILE"
-
-# fzf multi-select; everything preselected. ESC = cancel, Enter = restore selected.
-sel=$(printf '%s\n' "$menu" | fzf --multi --height=100% --layout=reverse --no-info \
-    --delimiter=$'\t' --with-nth=1 \
-    --pointer='▌' --marker='✓ ' \
-    --prompt="󰑓 Restore: " \
-    --header="TAB: toggle · ENTER: restore selected (all selected by default)" \
-    --color="$FZF_COLORS" --bind 'load:select-all')
-[ -n "$sel" ] || exit 0
-
 CLAIMED=""   # pane ids already claimed this run (space-separated), so two rows
              # never resume into the same window
-
 SKIPPED=""   # labels of rows skipped as stale (no session file on disk)
 
 restore_one() { # fields: sname wname widx dir agent sid (cols 2-7)
@@ -104,25 +78,62 @@ restore_one() { # fields: sname wname widx dir agent sid (cols 2-7)
     tmux send-keys -t "$target" Enter
 }
 
-n=0
-while IFS=$'\t' read -r _label sname wname widx dir agent sid; do
-    [ -n "$agent" ] || continue
-    restore_one "$sname" "$wname" "$widx" "$dir" "$agent" "$sid" && n=$((n + 1))
-done <<<"$sel"
+# Build the fzf menu line for a saved row, marking stale claude rows.
+menu_line() { # sname wname widx dir agent sid
+    local sname=$1 wname=$2 widx=$3 dir=$4 agent=$5 sid=$6 local_mark="" label
+    [ -n "$agent" ] || return 1
+    if [ "$agent" = claude ] && [ -n "$sid" ] && [ ! -f "$(claude_session_file "$dir" "$sid")" ]; then
+        local_mark=" ⚠stale"
+    fi
+    label="$sname:$wname  ${dir/#$HOME/\~}  ($agent$local_mark)"
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$label" "$sname" "$wname" "$widx" "$dir" "$agent" "$sid"
+}
 
-# count skipped rows (SKIPPED is a space-separated list of session:index labels)
-skipped=0
-for _s in $SKIPPED; do skipped=$((skipped + 1)); done
+main() {
+    [ -s "$SAVE_FILE" ] || die "no saved sessions ($SAVE_FILE). Run tmux-session-save (prefix + S) first."
 
-msg="restored $n agent session(s)"
-[ "$skipped" -gt 0 ] && msg="$msg · skipped $skipped stale (no saved transcript:$SKIPPED)"
-tmux display-message "tmux-worktree: $msg" 2>/dev/null
-echo "$msg"
-if [ "$n" -eq 0 ] && [ "$skipped" -gt 0 ]; then
-    echo
-    echo "Nothing was resumed: the saved sessions have no transcript on disk."
-    echo "claude writes a session file only after a conversation has content, so a"
-    echo "window that was opened but never used can't be restored. Start fresh there."
-    # keep the popup open so this is actually readable
-    printf '\nPress Enter to close… '; read -r _
+    local menu sel n skipped _s
+    menu=$(while IFS=$'\t' read -r sname wname widx dir agent sid; do
+        menu_line "$sname" "$wname" "$widx" "$dir" "$agent" "$sid"
+    done <"$SAVE_FILE")
+
+    [ -n "$menu" ] || die "no agent rows in $SAVE_FILE"
+
+    # fzf multi-select; everything preselected. ESC = cancel, Enter = restore selected.
+    sel=$(printf '%s\n' "$menu" | fzf --multi --height=100% --layout=reverse --no-info \
+        --delimiter=$'\t' --with-nth=1 \
+        --pointer='▌' --marker='✓ ' \
+        --prompt="󰑓 Restore: " \
+        --header="TAB: toggle · ENTER: restore selected (all selected by default)" \
+        --color="$FZF_COLORS" --bind 'load:select-all')
+    [ -n "$sel" ] || exit 0
+
+    n=0
+    while IFS=$'\t' read -r _label sname wname widx dir agent sid; do
+        [ -n "$agent" ] || continue
+        restore_one "$sname" "$wname" "$widx" "$dir" "$agent" "$sid" && n=$((n + 1))
+    done <<<"$sel"
+
+    # count skipped rows (SKIPPED is a space-separated list of session:index labels)
+    skipped=0
+    for _s in $SKIPPED; do skipped=$((skipped + 1)); done
+
+    local msg="restored $n agent session(s)"
+    [ "$skipped" -gt 0 ] && msg="$msg · skipped $skipped stale (no saved transcript:$SKIPPED)"
+    tmux display-message "tmux-worktree: $msg" 2>/dev/null
+    echo "$msg"
+    if [ "$n" -eq 0 ] && [ "$skipped" -gt 0 ]; then
+        echo
+        echo "Nothing was resumed: the saved sessions have no transcript on disk."
+        echo "claude writes a session file only after a conversation has content, so a"
+        echo "window that was opened but never used can't be restored. Start fresh there."
+        # keep the popup open so this is actually readable
+        printf '\nPress Enter to close… '; read -r _
+    fi
+}
+
+# Run the interactive flow only when executed directly, not when sourced (tests
+# source this file to exercise restore_one / menu_line / claude_session_file).
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+    main
 fi
