@@ -75,19 +75,22 @@ Spin up / tear down git worktrees, each in its own tmux window with an agent run
 
 tmux-resurrect restores window *layout* after a server restart, but not the running agent
 conversations. These tools snapshot each agent window's exact session id and resume it —
-automatically, by hooking resurrect's own save/restore, or manually.
+automatically, by hooking resurrect's own save/restore.
 
 | Key          | Action                                                      |
 | ------------ | ---------------------------------------------------------- |
-| `prefix + S` | Save a snapshot of every tagged agent window               |
-| `prefix + P` | Restore agent sessions (fzf multi-select, all preselected) |
+| `prefix + S` | Snapshot every tagged agent window now (between resurrect saves) |
 
+- **Restore is automatic**: the `post-restore-all` hook resumes every saved session after
+  resurrect brings the layout back (`prefix + C-r`), so there's no manual restore keybind.
+- `prefix + S` exists because continuum is off, so saves otherwise only happen on
+  `prefix + C-s` — use it to capture agents spawned since the last resurrect save.
 - Each agent pane is tagged at launch with its session id — by the worktree launcher, and
   by the `tmux-session-tag` Claude Code plugin's `SessionStart` hook for ad-hoc `claude`.
 - Restore matches saved rows to restored windows by `session_name + window_index`, so
   multiple agents in the **same directory** resume their *own* distinct conversations.
 - Wired into resurrect's `post-save-all` / `post-restore-all` hooks for fully automatic
-  persistence across a server restart — `prefix + S` / `prefix + P` stay as the manual path.
+  persistence across a server restart — `prefix + S` stays as a manual "snapshot now".
 
 See **[Claude sessions + tmux-resurrect](.config/tmux/CLAUDE-TMUX-RESURRECT.md)** for the full
 design: tagging, the resurrect hooks, migration, and limitations.

@@ -41,12 +41,21 @@ claude writes its session file (`~/.claude/projects/<cwd-as-dashes>/<id>.jsonl`)
 only after a conversation has real content, so a window that was opened but never
 used has no transcript and can't be resumed — restore reports those as *skipped*.
 
-## Manual save / restore
+## Manual save
 
 | Key | Action |
 | --- | ------ |
-| `prefix + S` | Save a snapshot of every tagged agent window |
-| `prefix + P` | Restore agent sessions (fzf multi-select, all preselected) |
+| `prefix + S` | Snapshot every tagged agent window now |
+
+Continuum is off, so a resurrect save only happens on `prefix + C-s` (which fires
+the save hook below). `prefix + S` is the manual "snapshot now" for capturing
+agents spawned since the last save — without it, a crash before the next
+`prefix + C-s` loses them. The migration workflow also ends with `prefix + S`.
+
+There is **no manual restore keybind**: restore is automatic via the
+`post-restore-all` hook (below). The interactive `tmux-session-restore` (fzf
+multi-select) still exists as a script if you ever want subset-restore — bind it
+to a key to bring it back.
 
 Restore matches saved rows to restored windows by `session_name + window_index`
 (not the window *name*, which the agent process rewrites to "claude"). That means
@@ -75,12 +84,12 @@ set -g @resurrect-hook-post-restore-all 'tmux run-shell -b "~/.config/tmux/tmux-
   heuristic is needed — the hook is the completion event.
 
 Both run detached (`run-shell -b`) so they never block resurrect or glitch its
-spinner. `--all` is the non-interactive twin of `prefix + P`: it restores every
-saved row with no fzf.
+spinner. `--all` is the non-interactive form of `tmux-session-restore`: it
+restores every saved row with no fzf.
 
 **Idempotency:** restore only targets panes whose `@wt_session` is empty, so
-re-running it (e.g. a manual `prefix + P` after an auto-restore) resumes nothing
-and never reuses a mismatched pane. No sentinel file required.
+re-running it (e.g. a second resurrect restore) resumes nothing and never reuses
+a mismatched pane. No sentinel file required.
 
 If you enable `@continuum-restore 'on'`, resurrect auto-restores on tmux server
 start, so agents come back on their own after a crash or reboot. Pair with

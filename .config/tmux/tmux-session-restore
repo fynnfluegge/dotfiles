@@ -3,7 +3,11 @@
 # tmux-session-restore - bring back agent (claude/codex) sessions saved by
 # tmux-session-save. For each saved pane it re-runs the agent as a resume command
 # (claude --resume <id>, codex resume --last) in a matching window, creating the
-# window if tmux-resurrect hasn't already restored it. Run via `prefix + P`.
+# window if tmux-resurrect hasn't already restored it.
+#
+# Driven automatically by the resurrect post-restore-all hook as `--all` (restore
+# every row, no fzf). Run with no args for the interactive fzf picker — not bound
+# to a key by default; bind it if you want manual subset-restore.
 
 SAVE_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/tmux/tmux-worktree"
 SAVE_FILE="$SAVE_DIR/sessions.tsv"

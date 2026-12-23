@@ -19,7 +19,6 @@ shortcuts=(
     "Switch worktree window (prefix + g)|run:tmux-worktree switch"
     "Remove current worktree + window (prefix + X)|run:tmux-worktree remove"
     "Save agent sessions (prefix + S)|run:tmux-session-save"
-    "Restore agent sessions (prefix + P)|run:tmux-session-restore"
     ""
     "Split horizontally (prefix + |)|cmd:split-window -h -c '#{pane_current_path}'"
     "Split vertically (prefix + \\)|cmd:split-window -v -c '#{pane_current_path}'"
