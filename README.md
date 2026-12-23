@@ -47,7 +47,7 @@ Spin up / tear down git worktrees, each in its own tmux window with an agent run
 | ------------ | ---------------------------------------------------------------------- |
 | `prefix + w` | Create a new worktree + window (pick a base branch, name it, launch an agent) |
 | `prefix + g` | Switch to / open an existing worktree's window                         |
-| `prefix + X` | Remove the current worktree (async: window closes first, with confirm) |
+| `prefix + X` | Remove the current worktree (native menu, Remove preselected, Esc cancels) |
 
 - `w` **always creates a fresh worktree** — the branch you pick or type is a *base* to
   branch from, never a jump target (use `g` to reopen an existing worktree):
@@ -57,8 +57,9 @@ Spin up / tear down git worktrees, each in its own tmux window with an agent run
   - The repo's default branch (`main`/`master`, even if it only exists as `origin/main`) is
     always treated as a base and gets a unique name; a non-default **remote** branch is
     checked out tracking its remote (pull down a PR branch) with its real name.
-- After picking the agent you're asked for a **tmux window name** (empty = the branch name);
-  the name is locked so the agent process can't overwrite it.
+- After picking the base and the agent you're asked for a **tmux window name**
+  (empty = the branch name); the name is locked so the agent process can't overwrite it.
+  Esc at any step cancels the whole flow.
 - Worktrees are stored under `TMUX_WT_ROOT` (e.g. `~/workspace/.worktrees/<repo>/<branch>`).
   `TMUX_WT_MAIN` is exposed to `.worktree-setup` so it can symlink `node_modules` etc. from
   the main checkout.
