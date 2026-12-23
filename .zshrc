@@ -11,7 +11,7 @@ export ZSH="$HOME/.zsh"
 export ZSH_CUSTOM="$ZSH/custom"
 
 # completion cache file path
-export ZSH_COMPDUMP=$ZSH/cache/.zcompdump-$USER
+export ZSH_COMPDUMP=$ZSH/cache/.zcompdump-$USER-$ZSH_VERSION
 
 # ranger preview highlight style
 export HIGHLIGHT_STYLE=dusk
@@ -55,10 +55,8 @@ plugins=(
  kubectl
  python
  pyenv
- poetry
  zsh-syntax-highlighting
  zsh-autosuggestions
- conda-zsh-completion
  # zsh-vi-mode
 )
 # ----------------- #
@@ -118,3 +116,10 @@ alias gitmergeconflicts="git mergetool --no-prompt --tool=vimdiff"
 alias c="clear"
 
 [ -f $HOME/.zcustomaliases ] && source $HOME/.zcustomaliases
+
+
+# Added by Antigravity CLI installer
+export PATH="$HOME/.local/bin:$PATH"
+
+# kimi-code
+export PATH="$HOME/.kimi-code/bin:$PATH"

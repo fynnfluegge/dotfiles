@@ -1,9 +1,14 @@
+# The following lines were added by Docker Desktop to add commands to your PATH.
+export PATH="$PATH:$HOME/.docker/bin"
+# End of Docker Desktop section.
+
 # This only gets loaded on Login-Shell
 # .zshenv -> .zprofile -> .zshrc
 
-# MacPorts Installer addition on 2023-06-15_at_11:59:04: adding an appropriate PATH variable for use with MacPorts.
-export PATH="/opt/local/bin:/opt/local/sbin:$PATH"
 export XDG_CONFIG_HOME="$HOME/.config"
+
+# Homebrew (native arm64 prefix; /usr/local is the old Rosetta install)
+eval "$(/opt/homebrew/bin/brew shellenv)"
 
 # Suggested by error message:
 # Found pyenv, but it is badly configured (missing pyenv shims in $PATH). pyenv might not
@@ -21,7 +26,7 @@ export PATH="/opt/miniforge/bin:$PATH"
 export NVM_DIR="$HOME/.nvm"
 [ -s "$NVM_DIR/nvm.sh" ] && \. "$NVM_DIR/nvm.sh" # This loads nvm
 
-export PATH="/usr/local/opt/llvm/bin:$PATH"
+export PATH="/opt/homebrew/opt/llvm/bin:$PATH"
 
 [ -f "$HOME/.cargo/env" ] && source "$HOME/.cargo/env"
 
@@ -29,7 +34,13 @@ export PATH="/usr/local/opt/llvm/bin:$PATH"
 export PATH="$PATH:$HOME/.local/bin"
 
 # Added by Docker Desktop
+# !! ---- NOT WORKING AFTER NEW INSTALLATION ---- !!
 [ -f $HOME/.docker/init-zsh.sh ] && source $HOME/.docker/init-zsh.sh || true
+#
+# Add Docker Desktop for Mac (docker)
+# Manually added since docker command is not available in the default PATH after new installation
+export PATH="$PATH:/Applications/Docker.app/Contents/Resources/bin/"
+export PATH="$PATH:$HOME/.docker/cli-plugins"
 
 # >>> conda initialize >>>
 # !! Contents within this block are managed by 'conda init' !!
@@ -52,3 +63,7 @@ fi
 
 # Luarocks
 export PATH=$PATH:~/.luarocks/bin
+
+
+# Added by Antigravity CLI installer
+export PATH="$HOME/.local/bin:$PATH"
