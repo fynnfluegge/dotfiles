@@ -1,7 +1,9 @@
 #!/usr/bin/env bats
-# Tests for tmux-session-restore — targeting, stale-check, re-tag, menu marking.
-# Sources the script (main() is guarded) to call functions directly; tmux is
-# stubbed so send-keys / set-option / list-panes are captured, not executed.
+# Tests for tmux-session-restore — targeting, stale-check, re-tag, menu marking,
+# and the non-interactive --all path (restore_all/restore_rows) used by the
+# resurrect post-restore-all hook. The script's dispatch is guarded by
+# `[ "${BASH_SOURCE[0]}" = "$0" ]`, so we source it and call functions directly;
+# tmux is stubbed so send-keys / set-option / list-panes are captured, not run.
 
 load helpers
 
@@ -133,4 +135,18 @@ teardown() { teardown_sandbox; }
     [ "$status" -eq 0 ]
     # it should NOT have sent a resume to the already-tagged pane %50
     ! grep -q "send-keys -t %50" "$TMUX_LOG"
+}
+
+# --- restore_rows: shared reporting (restored N · skipped M) ----------------
+
+@test "restore_all reports the restored and skipped counts" {
+    make_transcript "$FAKE_HOME" "live-aaaa"   # live
+    # one live row, one stale row (ghost has no transcript)
+    printf 'home\twork\t2\t%s\tclaude\tlive-aaaa\n'  "$FAKE_HOME" >"$SAVE_FILE"
+    printf 'home\twork\t3\t%s\tclaude\tghost-bbbb\n' "$FAKE_HOME" >>"$SAVE_FILE"
+    printf 'home\t2\t%%50\t\nhome\t3\t%%51\t\n' >"$PANES_FIXTURE"
+    run restore_all
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"restored 1"* ]]
+    [[ "$output" == *"skipped 1 stale"* ]]
 }
