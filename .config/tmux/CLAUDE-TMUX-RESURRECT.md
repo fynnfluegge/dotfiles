@@ -8,7 +8,17 @@ after a restart, but it does **not** bring back the running agent process or its
 conversation. These tools fill that gap: they snapshot each agent window's exact
 session id and resume it into the restored window.
 
-Back to the [main README](../../README.md).
+<img width="800" alt="claude-tmux-resurrect" src="https://github.com/user-attachments/assets/2619653d-89f0-4378-9052-b659b4abd9c3" />
+
+## Keymaps
+
+| Key | Action |
+| --- | ------ |
+| `prefix + C-s` | Save the layout (tmux-resurrect); the save hook also snapshots every running agent session |
+| `prefix + C-r` | Restore the layout (tmux-resurrect); the restore hook then resumes each saved agent session in its window |
+| `prefix + S` | Snapshot only the agent sessions, right now (the layout is not saved) |
+
+All other tmux keymaps are in the [tmux README](README.md).
 
 ## The pieces
 
@@ -47,10 +57,6 @@ only after a conversation has real content, so a window that was opened but neve
 used has no transcript and can't be resumed — restore reports those as *skipped*.
 
 ## Manual save
-
-| Key | Action |
-| --- | ------ |
-| `prefix + S` | Snapshot every tagged agent window now |
 
 Continuum is off, so a resurrect save only happens on `prefix + C-s` (which fires
 the save hook below). `prefix + S` is the manual "snapshot now" for capturing
