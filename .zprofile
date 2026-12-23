@@ -30,8 +30,6 @@ fi
 export NVM_DIR="$HOME/.nvm"
 [ -s "$NVM_DIR/nvm.sh" ] && \. "$NVM_DIR/nvm.sh" # This loads nvm
 
-[ -d "$HOMEBREW_PREFIX/opt/llvm/bin" ] && export PATH="$HOMEBREW_PREFIX/opt/llvm/bin:$PATH"
-
 [ -f "$HOME/.cargo/env" ] && source "$HOME/.cargo/env"
 
 # Conda / mamba (makes the commands available without activating base)
