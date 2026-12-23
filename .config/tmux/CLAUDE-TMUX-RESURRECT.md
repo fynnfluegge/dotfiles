@@ -3,6 +3,8 @@
 How coding-agent (claude / codex) conversations are persisted across a
 tmux-server restart, on top of [tmux-resurrect](https://github.com/tmux-plugins/tmux-resurrect).
 
+<img width="1280" height="720" alt="claude-tmux-resurrect" src="https://github.com/user-attachments/assets/2619653d-89f0-4378-9052-b659b4abd9c3" />
+
 tmux-resurrect restores window *layout* (sessions, windows, cwd, split panes)
 after a restart, but it does **not** bring back the running agent process or its
 conversation. These tools fill that gap: they snapshot each agent window's exact
