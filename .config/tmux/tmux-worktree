@@ -3,7 +3,7 @@
 # tmux-worktree - one tmux window per git worktree, for running coding agents in parallel
 #
 # Usage:
-#   tmux-worktree new [branch] [--base <ref>] [--agent <cmd>] [--prompt]
+#   tmux-worktree new [branch] [--base <ref>] [--agent <cmd>]
 #                                                   create worktree + window (prefix + w)
 #                                   'new' always creates a fresh worktree: the picked
 #                                   name is a BASE to branch from. An existing branch
@@ -13,8 +13,6 @@
 #                                   existing worktree use `switch` (prefix + g).
 #                                   Interactively also asks for the tmux window name
 #                                   (defaults to the branch name).
-#                                   --prompt: also ask for a prompt to hand the agent,
-#                                   passed as a CLI arg, e.g. claude 'fix the bug' (prefix + W)
 #   tmux-worktree switch                             jump to a worktree's window (prefix + g)
 #   tmux-worktree remove [-y]                        close window + remove worktree (prefix + X)
 #
@@ -283,12 +281,11 @@ open_window() { # open_window <path> <name> <agent> [setup-root] [prompt]
 # --- commands ----------------------------------------------------------------
 
 cmd_new() {
-    local branch="" base="" agent="" interactive="" ask_prompt="" prompt="" winname=""
+    local branch="" base="" agent="" interactive="" winname=""
     while [ $# -gt 0 ]; do
         case $1 in
             --base) base=$2; shift 2 ;;
             --agent) agent=$2; shift 2 ;;
-            --prompt) ask_prompt=1; shift ;;
             -*) die "unknown option: $1" ;;
             *) branch=$1; shift ;;
         esac
@@ -376,10 +373,8 @@ cmd_new() {
         [ -n "$agent" ] || exit 0
     fi
 
-    # Offer to rename the tmux window (defaults to the branch name). Uses the fzf
-    # text input so it matches the pickers and Esc aborts the whole flow. Empty
-    # keeps the branch name. Only in the interactive flow — a scripted
-    # `tmux-worktree new <branch>` keeps the default.
+    # Interactive: name the window (fzf field, prefilled with the branch). Esc
+    # cancels. Non-interactive (`tmux-worktree new <branch>`) keeps the branch name.
     winname=$branch
     if [ -n "$interactive" ]; then
         local typed rc
@@ -387,14 +382,6 @@ cmd_new() {
         rc=$?
         [ $rc -eq 130 ] && exit 0
         [ -n "$typed" ] && winname=$typed
-    fi
-
-    # --prompt: ask for an initial prompt to hand the agent (skipped for "shell").
-    if [ -n "$ask_prompt" ] && [ "$agent" != shell ]; then
-        local rc
-        prompt=$(prompt_input "󰭻 Prompt:" "Initial prompt for ${agent%% *} · empty: just open · esc: cancel")
-        rc=$?
-        [ $rc -eq 130 ] && exit 0
     fi
 
     local path err
@@ -417,7 +404,7 @@ cmd_new() {
     [ $? -eq 0 ] || die "$(tail -1 <<<"$err")"
 
     copy_includes "$root" "$path"
-    open_window "$path" "$winname" "$agent" "$root" "$prompt"
+    open_window "$path" "$winname" "$agent" "$root"
 }
 
 cmd_switch() {

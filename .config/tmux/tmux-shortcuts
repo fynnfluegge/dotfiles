@@ -15,7 +15,6 @@ shortcuts=(
     "Session finder popup (prefix + f)|key:f"
     ""
     "Create new worktree + agent window (prefix + w)|run:tmux-worktree new"
-    "Create new worktree + agent + prompt (prefix + W)|run:tmux-worktree new --prompt"
     "Switch worktree window (prefix + g)|run:tmux-worktree switch"
     "Remove current worktree + window (prefix + X)|run:tmux-worktree remove"
     "Save agent sessions (prefix + S)|run:tmux-session-save"
