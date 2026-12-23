@@ -64,6 +64,28 @@ pick() { # pick <prompt> <header> [fzf args...] < choices
         --prompt="$prompt " --header="$header" --color="$FZF_COLORS" "$@"
 }
 
+# A single-line text input styled like the pickers. The typed query IS the value:
+# Enter accepts it, Esc cancels — giving the whole flow a consistent look and a
+# uniform "Esc aborts" behaviour, unlike a bare `read` prompt. Prints the entered
+# text (prefixed with a sentinel so an empty entry is distinguishable from an Esc)
+# on stdout; returns 0 when entered, 130 on Esc. $3 (optional) pre-fills the input.
+prompt_input() { # prompt_input <prompt> <header> [initial]
+    local out
+    # There is no list to match, so Enter can't use the normal `accept` (that needs
+    # a matched item). Bind Enter to `become`, which runs a command with the query
+    # in $FZF_QUERY and replaces fzf with it: we echo a sentinel + the query, so an
+    # empty entry still produces output (distinct from Esc, which prints nothing).
+    out=$(printf '' | fzf --height=100% --layout=reverse --no-info --no-separator \
+        --query="${3:-}" \
+        --bind 'enter:become(printf "\001%s" "$FZF_QUERY")' \
+        --pointer='▌' \
+        --prompt="$1 " --header="$2" --color="$FZF_COLORS")
+    case $out in
+        $'\001'*) printf '%s' "${out#$'\001'}" ;;   # entered (possibly empty)
+        *) return 130 ;;                            # Esc / abort: no sentinel
+    esac
+}
+
 # --- git helpers -------------------------------------------------------------
 
 main_worktree() { # main worktree of the repo containing $1
@@ -354,22 +376,25 @@ cmd_new() {
         [ -n "$agent" ] || exit 0
     fi
 
-    # Offer to rename the tmux window (defaults to the branch name). Read inside the
-    # popup, same as the prompt below; empty keeps the branch name. Only in the
-    # interactive flow — a scripted `tmux-worktree new <branch>` keeps the default.
+    # Offer to rename the tmux window (defaults to the branch name). Uses the fzf
+    # text input so it matches the pickers and Esc aborts the whole flow. Empty
+    # keeps the branch name. Only in the interactive flow — a scripted
+    # `tmux-worktree new <branch>` keeps the default.
     winname=$branch
     if [ -n "$interactive" ]; then
-        printf '\033[38;2;148;226;213m󰾹 Window name\033[0m (empty = branch "%s")\n' "$branch"
-        local typed
-        read -e -r -p "> " typed
+        local typed rc
+        typed=$(prompt_input "󰾹 Window:" "Enter: window name (prefilled with the branch) · Esc: cancel" "$branch")
+        rc=$?
+        [ $rc -eq 130 ] && exit 0
         [ -n "$typed" ] && winname=$typed
     fi
 
     # --prompt: ask for an initial prompt to hand the agent (skipped for "shell").
-    # Read inside the popup; a tmux command-prompt would open behind it.
     if [ -n "$ask_prompt" ] && [ "$agent" != shell ]; then
-        printf '\033[38;2;148;226;213m󰭻 Prompt for %s\033[0m (empty = just open)\n' "${agent%% *}"
-        read -e -r -p "> " prompt
+        local rc
+        prompt=$(prompt_input "󰭻 Prompt:" "Initial prompt for ${agent%% *} · empty: just open · esc: cancel")
+        rc=$?
+        [ $rc -eq 130 ] && exit 0
     fi
 
     local path err
@@ -446,9 +471,14 @@ cmd_remove() {
     [ "$1" = -y ] && yes=1
 
     local win path root branch
+    # Resolve the active window + its worktree via tmux formats, not the script's
+    # own $PWD: this runs from a key binding via run-shell (server context), where
+    # $PWD is tmux's cwd, not the pane's. @wt_path (set on every worktree window)
+    # is the primary source; fall back to the pane's current path for an untagged
+    # window.
     win=$(tmux display-message -p '#{window_id}')
     path=$(tmux show-options -wqv -t "$win" @wt_path)
-    [ -n "$path" ] || path=$(git -C "$PWD" rev-parse --show-toplevel 2>/dev/null)
+    [ -n "$path" ] || path=$(git -C "$(tmux display-message -p '#{pane_current_path}')" rev-parse --show-toplevel 2>/dev/null)
     [ -n "$path" ] || die "this window is not in a git worktree"
     [ -d "$path" ] || die "worktree is gone: $path (run git worktree prune)"
     root=$(main_worktree "$path")
@@ -456,12 +486,20 @@ cmd_remove() {
     branch=$(git -C "$path" symbolic-ref -q --short HEAD)
 
     # The dirty/lost scan (git status + rev-list) can be slow on a big repo with a
-    # cold cache, so run it in the background and let the prompt appear instantly.
-    # The warning prints as soon as the scan finishes (usually during your read),
-    # and we always have the result before the actual removal decides on --force.
-    local checkfile; checkfile=$(mktemp "${TMPDIR:-/tmp}/wt-check.XXXXXX")
+    # cold cache, so run it in the background and let the confirm menu appear
+    # instantly. Warnings surface on the tmux status line the moment the scan
+    # finishes, and _confirm_remove reads the result to decide on --force.
+    #
+    # The window/path/root/branch are written to a metafile (not passed on the menu
+    # command line): tmux display-menu parses its item command itself, and threading
+    # %q-quoted paths with spaces through that nested `run-shell -b "..."` string is
+    # fragile and silently breaks. So the menu command carries only two safe paths
+    # (this script + the metafile) and _confirm_remove reads the rest from the file.
+    local base; base=$(mktemp "${TMPDIR:-/tmp}/wt-check.XXXXXX")
+    local checkfile="$base.scan" metafile="$base.meta"; rm -f "$base"
+    printf '%s\t%s\t%s\t%s\n' "$win" "$path" "$root" "$branch" >"$metafile"
     {
-        local d l
+        local d l warn=""
         d=$(git -C "$path" status --porcelain | wc -l | tr -d ' ')
         if [ -n "$branch" ]; then
             l=$(git -C "$path" rev-list --count HEAD --not --remotes --exclude="$branch" --branches)
@@ -469,26 +507,49 @@ cmd_remove() {
             l=$(git -C "$path" rev-list --count HEAD --not --remotes --branches)
         fi
         printf '%s %s\n' "$d" "$l" >"$checkfile"
-        [ "$d" -gt 0 ] && printf '\n  ⚠ %s uncommitted change(s) will be DELETED' "$d"
-        [ "$l" -gt 0 ] && printf '\n  ⚠ %s commit(s) exist only on this branch (branch is kept unless merged)' "$l"
+        [ "$d" -gt 0 ] && warn="⚠ $d uncommitted change(s) will be DELETED"
+        [ "$l" -gt 0 ] && warn="${warn:+$warn · }⚠ $l commit(s) only on this branch (branch kept unless merged)"
+        [ -n "$warn" ] && tmux display-message "tmux-worktree: $warn" 2>/dev/null
     } &
-    local checkpid=$!
 
-    echo "Remove worktree ${branch:-(detached HEAD)}"
-    echo "  $path"
-
-    if [ -z "$yes" ]; then
-        local ans
-        read -r -n1 -p "Close window and remove worktree? [y/N] " ans
-        echo
-        [[ $ans == [yY] ]] || { kill "$checkpid" 2>/dev/null; rm -f "$checkfile"; exit 0; }
+    if [ -n "$yes" ]; then
+        # non-interactive: skip the menu, confirm straight away
+        cmd_confirm_remove "$metafile"
+        return
     fi
 
+    # Native selection menu: no input field, "Remove" preselected (-C 1, the 2nd
+    # selectable item), Esc closes. The Remove item launches the worker detached
+    # (run-shell -b) so it outlives the keybind. Cancel/Esc dismiss and leave the
+    # worker's temp files for _confirm_remove to clean up only on actual removal —
+    # so stale files accrue on cancel; prune them opportunistically here.
+    # -S/-H tint the border and selected line with the turquoise accent; -b rounded
+    # matches the fzf popups.
+    find "${TMPDIR:-/tmp}" -maxdepth 1 -name 'wt-check.*' -type f -mmin +60 -delete 2>/dev/null
+    tmux display-menu -b rounded -C 1 \
+        -S "fg=$WT_ACCENT" -H "bg=$WT_ACCENT,fg=#1e1e2e" \
+        -T "#[fg=$WT_ACCENT] 󰅖 remove ${branch:-(detached)} " \
+        -x C -y C \
+        "Cancel" q "" \
+        "" \
+        "Remove worktree" r "run-shell -b '$(printf '%q' "$SELF") _confirm_remove $(printf '%q' "$metafile")'"
+}
+
+# Worker: runs after the user confirms removal (from the menu or -y). Reads the
+# window/path/root/branch from the metafile written by cmd_remove, closes the
+# worktree's window(s), and hands the git removal to a detached _do_remove.
+cmd_confirm_remove() { # <metafile>
+    local metafile=$1 win path root branch
+    IFS=$'\t' read -r win path root branch <"$metafile" 2>/dev/null
+    [ -n "$path" ] || { rm -f "$metafile" "$metafile".scan; return 1; }
+    local checkfile="${metafile%.meta}.scan"
+
     # result needed for --force; wait if the scan is still running
-    wait "$checkpid" 2>/dev/null
+    local tries=0
+    while [ ! -s "$checkfile" ] && [ $tries -lt 100 ]; do sleep 0.05; tries=$((tries + 1)); done
     local dirty=0 lost=0
     read -r dirty lost < "$checkfile" 2>/dev/null
-    rm -f "$checkfile"
+    rm -f "$checkfile" "$metafile"
 
     # Close the window(s) first for instant feedback, then remove the worktree in
     # the background: "git worktree remove" can take a second or two on big repos,
@@ -550,6 +611,7 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
         switch) shift; cmd_switch "$@" ;;
         remove) shift; cmd_remove "$@" ;;
         _preview) shift; cmd_preview "$@" ;;
+        _confirm_remove) shift; cmd_confirm_remove "$@" ;;
         _do_remove) shift; cmd_do_remove "$@" ;;
         *) sed -n '3,9p' "$SELF" | sed 's/^# \{0,1\}//'; exit 1 ;;
     esac
