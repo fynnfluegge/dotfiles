@@ -14,13 +14,16 @@ Back to the [main README](../../README.md).
 
 | Component | Role |
 | --------- | ---- |
-| `~/.config/tmux/tmux-session-save` | Snapshot every tagged agent pane → `sessions.tsv` |
+| `~/.config/tmux/tmux-session-save` | Snapshot every tagged pane whose agent is running → `sessions.tsv` |
 | `~/.config/tmux/tmux-session-restore` | Resume each saved session into its window (fzf, or `--all`) |
 | `~/.config/tmux/tmux-session-migrate` | Retro-tag sessions that were already running |
+| `~/.config/tmux/tmux-agent-lib` | Helpers shared by the three scripts above |
 | `.claude/skills/tmux-session-tag/` | Claude Code plugin: tags ad-hoc `claude` panes at launch |
 
 Snapshot file: `${XDG_DATA_HOME:-~/.local/share}/tmux/tmux-worktree/sessions.tsv`
-(a `.bak` of the previous snapshot is kept alongside it).
+(`sessions.tsv.bak` is the last snapshot of the *previous* tmux server; saving again never
+overwrites it). If no agents are running, a snapshot from before a restart is kept, so
+saving before restoring doesn't lose it.
 
 ## How a pane gets tagged
 
@@ -33,7 +36,9 @@ and `@wt_agent` (`claude` / `codex`) tag. A pane is tagged in one of three ways:
    the current pane with `$CLAUDE_CODE_SESSION_ID` whenever claude starts, resumes,
    clears, or forks. It ships in the dotfiles under `.claude/skills/` and loads on
    every machine with zero per-machine setup (no `settings.json` edit, so nothing
-   device-specific needs committing).
+   device-specific needs committing). A `SessionEnd` hook removes the tag again, and a
+   claude started *by* another claude (e.g. `claude -p` in a script) never takes over
+   the pane.
 3. **Migration** — `tmux-session-migrate` retro-tags panes that were already
    running before any of this existed (see below).
 
@@ -57,13 +62,16 @@ There is **no manual restore keybind**: restore is automatic via the
 multi-select) still exists as a script if you ever want subset-restore — bind it
 to a key to bring it back.
 
-Restore matches saved rows to restored windows by `session_name + window_index`
+Restore matches saved rows to restored windows by `session_name + window_index +
+pane_index` and directory
 (not the window *name*, which the agent process rewrites to "claude"). That means
 multiple agents in the **same directory** resume their *own* distinct
 conversations — the case `claude --continue` alone can't handle. It also:
 
 - re-tags each resumed pane so the next save round-trips,
-- guards claimed panes so two rows never resume into the same window, and
+- only types into a pane that sits at a shell; if the saved pane is gone or runs
+  something else (e.g. nvim), the agent gets a new window instead,
+- skips agents that are already open, and
 - skips stale rows (no transcript on disk) and reports `restored N · skipped M`.
 
 ## Automatic save / restore (resurrect hooks)
@@ -87,9 +95,9 @@ Both run detached (`run-shell -b`) so they never block resurrect or glitch its
 spinner. `--all` is the non-interactive form of `tmux-session-restore`: it
 restores every saved row with no fzf.
 
-**Idempotency:** restore only targets panes whose `@wt_session` is empty, so
-re-running it (e.g. a second resurrect restore) resumes nothing and never reuses
-a mismatched pane. No sentinel file required.
+**Idempotency:** a session whose id is already tagged on any pane is skipped, so
+re-running it (e.g. a second resurrect restore) resumes nothing. codex panes have no id
+and are recognised by their tag at the saved position. No sentinel file required.
 
 If you enable `@continuum-restore 'on'`, resurrect auto-restores on tmux server
 start, so agents come back on their own after a crash or reboot. Pair with
@@ -123,4 +131,4 @@ idempotent.
 
 `~/.config/tmux/tests/` (bats) covers save backfill, restore targeting/stale
 handling, the `--all` path and its reporting counts, migration, and the plugin
-hook. Run with `bats ~/.config/tmux/tests/`; CI runs them on push/PR.
+hook. `ps` and `tmux` are stubbed. Run with `bats ~/.config/tmux/tests/`; CI runs them on push/PR.

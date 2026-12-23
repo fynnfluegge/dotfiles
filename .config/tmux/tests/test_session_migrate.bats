@@ -1,7 +1,7 @@
 #!/usr/bin/env bats
 # Tests for tmux-session-migrate — retroactively tagging running claude panes.
 # Driven via --dry-run so we assert the PLAN (deterministic, no tmux writes needed).
-# tmux list-panes is answered from a fixture of (pane_id, cwd, command, @wt_session).
+# tmux list-panes is answered from a fixture plus a process list.
 
 load helpers
 
@@ -11,8 +11,12 @@ setup() {
 }
 teardown() { teardown_sandbox; }
 
-# fixture row for migrate's 4-field -F: pane_id, cwd, command, @wt_session
-mpane() { printf '%s\t%s\t%s\t%s\n' "$@" >>"$PANES_FIXTURE"; }
+# fixture row for migrate: pane_id, cwd, command, @wt_session
+# (the command runs on the pane's tty; tmux itself is not asked for it)
+mpane() {
+    printf '%s\t%s\t/dev/ttys%s\t%s\n' "$1" "$2" "${1#%}" "${4:--}" >>"$PANES_FIXTURE"
+    agent_proc "ttys${1#%}" 10:00 "$3"
+}
 
 run_migrate_dry() { HOME="$FAKE_HOME" "$SCRIPTS/tmux-session-migrate" --dry-run; }
 
@@ -30,7 +34,7 @@ run_migrate_dry() { HOME="$FAKE_HOME" "$SCRIPTS/tmux-session-migrate" --dry-run;
     mpane %1 "$FAKE_HOME" claude ""
     run run_migrate_dry
     # the tmux stub logs set-option to setopts.log; dry-run must not write any
-    [ ! -f "$TEST_TMP/setopts.log" ] || ! grep -q "@wt_session" "$TEST_TMP/setopts.log"
+    [ ! -f "$TEST_TMP/setopts.log" ] || lacks -q "@wt_session" "$TEST_TMP/setopts.log"
 }
 
 @test "dry-run assigns two same-dir panes two DIFFERENT newest transcripts" {
@@ -57,4 +61,26 @@ run_migrate_dry() { HOME="$FAKE_HOME" "$SCRIPTS/tmux-session-migrate" --dry-run;
     run run_migrate_dry
     [ "$status" -eq 0 ]
     [[ "$output" == *"no running claude panes"* ]]
+}
+
+@test "finds claude however it was started (path, node script, with arguments)" {
+    make_transcript "$FAKE_HOME" "id-1"
+    make_transcript "$FAKE_HOME" "id-2"
+    make_transcript "$FAKE_HOME" "id-3"
+    mpane %1 "$FAKE_HOME" "/opt/bin/claude --resume" ""
+    mpane %2 "$FAKE_HOME" "node /usr/lib/node_modules/.bin/claude" ""
+    mpane %3 "$FAKE_HOME" "claude" ""
+    mpane %4 "$FAKE_HOME" "nvim claude" ""      # just a file name
+    run run_migrate_dry
+    [[ "$output" == *"would tag 3 pane(s)"* ]]
+    [[ "$output" != *"%4"* ]]
+}
+
+@test "an untagged pane doesn't get the id tagged on a LATER pane" {
+    make_transcript "$FAKE_HOME" "tagged-1111"
+    mpane %1 "$FAKE_HOME" claude ""
+    mpane %2 "$FAKE_HOME" claude tagged-1111
+    run run_migrate_dry
+    [[ "$output" == *"WARN  %1"* ]]
+    [[ "$output" == *"skip  %2"* ]]
 }

@@ -11,6 +11,17 @@
           }
         ]
       }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/tag-pane.sh\" --clear",
+            "timeout": 5
+          }
+        ]
+      }
     ]
   }
 }

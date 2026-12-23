@@ -72,7 +72,7 @@ stub_open_window() { open_window() { echo "open_window $*" >"$TEST_TMP/open.log"
     # a main-<rand> worktree exists, and there is NO bare 'main' branch
     run git -C "$REPO" branch --format='%(refname:short)'
     [[ "$output" =~ main-[a-z0-9]+ ]]
-    ! grep -qx main <<<"$output"
+    lacks -qx main <<<"$output"
 }
 
 @test "new default branch twice yields two distinct worktrees" {
@@ -128,4 +128,111 @@ stub_open_window() { open_window() { echo "open_window $*" >"$TEST_TMP/open.log"
     [ ! -d "$wt" ]
     run git -C "$REPO" show-ref -q --verify refs/heads/experiment
     [ "$status" -ne 0 ]   # branch pruned
+}
+
+# --- removal: nothing is lost without an explicit choice --------------------
+
+make_worktree() { # worktree "wt" on branch experiment
+    make_repo
+    WT="$(cd "$TEST_TMP" && pwd -P)/wt"
+    git -C "$REPO" worktree add -q --no-track -b experiment "$WT" origin/main
+}
+commit_in() { git -C "$1" -c user.name=t -c user.email=t@t commit -q --allow-empty -m "$2"; }
+
+# cmd_remove finds the worktree through the window's @wt_path
+run_remove() { # args for cmd_remove
+    tmux() { case "$1 $2" in "show-options -wqv") echo "$WT" ;; *) command tmux "$@" ;; esac; }
+    export TMPDIR="$TEST_TMP"
+    run cmd_remove --window @5 "$@"
+}
+
+@test "remove: clean worktree preselects Remove" {
+    make_worktree
+    run_remove
+    [ "$status" -eq 0 ]
+    grep -q -- "display-menu .*-C 1 .*Remove worktree r " "$TMUX_LOG"
+    lacks -q "discard" "$TMUX_LOG"
+}
+
+@test "remove: uncommitted changes are in the menu and Cancel is preselected" {
+    make_worktree
+    echo work >"$WT/new-file"
+    run_remove
+    grep -q -- "display-menu .*-C 0 .* -- -⚠ 1 uncommitted change(s) will be DELETED.*Cancel q .*Discard changes" "$TMUX_LOG"
+}
+
+@test "remove -y refuses uncommitted changes unless --force is given" {
+    make_worktree
+    echo work >"$WT/new-file"
+    run_remove -y
+    [ "$status" -ne 0 ]
+    lacks -q "_confirm_remove" "$TMUX_LOG"
+    run_remove -y --force
+    [ "$status" -eq 0 ]
+    grep -q "_confirm_remove .* discard" "$TMUX_LOG"
+}
+
+@test "remove refuses a locked worktree before opening the menu" {
+    make_worktree
+    git -C "$REPO" worktree lock "$WT"
+    run_remove
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"locked"* ]]
+    lacks -q "display-menu" "$TMUX_LOG"
+}
+
+@test "_do_remove keeps a worktree that became dirty after the menu opened" {
+    make_worktree
+    echo work >"$WT/new-file"
+    run cmd_do_remove "$REPO" "$WT" experiment
+    [ "$status" -ne 0 ]
+    [ -f "$WT/new-file" ]
+    run cmd_do_remove "$REPO" "$WT" experiment discard
+    [ "$status" -eq 0 ]
+    [ ! -e "$WT" ]
+}
+
+@test "_do_remove keeps commits of a detached HEAD on a rescue branch" {
+    make_worktree
+    git -C "$WT" checkout -q --detach
+    commit_in "$WT" "detached work"
+    local sha; sha=$(git -C "$WT" rev-parse HEAD)
+    run cmd_do_remove "$REPO" "$WT" ""
+    [ "$status" -eq 0 ]
+    [ ! -e "$WT" ]
+    [[ "$(git -C "$REPO" branch --contains "$sha")" == *rescue-* ]]
+}
+
+@test "_do_remove keeps an unmerged branch" {
+    make_worktree
+    commit_in "$WT" "unmerged work"
+    run cmd_do_remove "$REPO" "$WT" experiment
+    [ "$status" -eq 0 ]
+    git -C "$REPO" show-ref -q --verify refs/heads/experiment
+}
+
+@test "_confirm_remove closes the window only if git removed the worktree" {
+    make_worktree
+    echo work >"$WT/new-file"
+    printf '%s\n' @5 "$WT" "$REPO" experiment >"$TEST_TMP/meta"
+    run cmd_confirm_remove "$TEST_TMP/meta"
+    [ "$status" -ne 0 ]
+    lacks -q "kill-window" "$TMUX_LOG"
+    printf '%s\n' @5 "$WT" "$REPO" experiment >"$TEST_TMP/meta"
+    run cmd_confirm_remove "$TEST_TMP/meta" discard
+    [ "$status" -eq 0 ]
+    grep -q "kill-window -t @5" "$TMUX_LOG"
+}
+
+@test "scan_worktree counts initialised submodules" {
+    make_worktree
+    git init -q "$TEST_TMP/sub" && commit_in "$TEST_TMP/sub" init
+    git -C "$WT" -c protocol.file.allow=always submodule --quiet add "$TEST_TMP/sub" sub
+    git -C "$WT" -c user.name=t -c user.email=t@t commit -q -m "add sub"
+    run scan_worktree "$WT"
+    [ "$output" = "0 1 1" ]
+    # git refuses this one without --force although it is clean
+    run cmd_do_remove "$REPO" "$WT" experiment
+    [ "$status" -ne 0 ]
+    [ -d "$WT" ]
 }

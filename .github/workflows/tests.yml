@@ -30,6 +30,8 @@ jobs:
         run: |
           for f in \
             .config/tmux/tmux-worktree \
+            .config/tmux/tmux-agent-lib \
+            .config/tmux/tmux-shortcuts \
             .config/tmux/tmux-session-save \
             .config/tmux/tmux-session-restore \
             .config/tmux/tmux-session-migrate \

@@ -117,6 +117,8 @@ alias tn='tmux new-session -s $(basename "$PWD")'
 alias gitmergeconflicts="git mergetool --no-prompt --tool=vimdiff"
 alias c="clear"
 
+# private, machine-specific config (.zcustomaliases is the old name)
+[ -f $HOME/.zcustomaliases ] && source $HOME/.zcustomaliases
 [ -f $HOME/.zshcustom ] && source $HOME/.zshcustom
 
 # claude session tagging for tmux-session-save/restore is handled by the

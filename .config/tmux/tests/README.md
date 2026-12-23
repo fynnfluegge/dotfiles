@@ -18,6 +18,7 @@ Each test runs in an isolated sandbox (`helpers.bash`):
 
 - **Stubbed `tmux`** on `PATH` — records every call to a log and answers
   `list-panes` from a per-test fixture, so nothing touches your real tmux server.
+- **Stubbed `ps`** — running agents come from a per-test process list.
 - **Fake `$HOME`** with `~/.claude/projects/<enc>/<id>.jsonl` transcripts, so
   session-id lookups are sandboxed.
 - **Throwaway git repo** mirroring the real layout (root off `main`, `main`
@@ -30,8 +31,8 @@ suite sources them to call individual functions directly.
 
 | Area | File |
 | --- | --- |
-| Branch resolution, unique naming, worktree create/remove, path encoding | `test_worktree.bats` |
-| save: capture / skip-empty / backfill empty+stale / codex / no-dup | `test_session_save.bats` |
-| restore: targeting by session+index, stale-check, re-tag, codex, menu marks | `test_session_restore.bats` |
+| Branch resolution, unique naming, worktree create/remove, nothing lost on remove | `test_worktree.bats` |
+| save: capture / skip-empty / backfill empty+stale / codex / no-dup / quit agents / unrestored snapshot | `test_session_save.bats` |
+| restore: targeting by session+window+pane, shell check, re-run, stale-check, re-tag, codex, menu marks | `test_session_restore.bats` |
 | migrate: dry-run plan, recency pairing, skip-tagged, no-op | `test_session_migrate.bats` |
-| plugin SessionStart hook tags the pane | `test_plugin_hook.bats` |
+| plugin hooks: tag on start, clear on end, ignore nested claude | `test_plugin_hook.bats` |

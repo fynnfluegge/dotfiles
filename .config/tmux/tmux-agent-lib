@@ -1,0 +1,53 @@
+# shellcheck shell=bash
+# tmux-agent-lib - helpers shared by tmux-session-save, -restore and -migrate.
+# Sourced, not executed. Works with macOS bash 3.2.
+
+# claude stores transcripts in ~/.claude/projects/<dir>/<id>.jsonl, where every
+# character of the working directory that isn't a letter or digit becomes '-'.
+claude_project_dir() { # <dir>
+    printf '%s/.claude/projects/%s' "$HOME" "$(printf '%s' "$1" | sed 's/[^a-zA-Z0-9]/-/g')"
+}
+
+claude_session_file() { # <dir> <id>
+    printf '%s/%s.jsonl\n' "$(claude_project_dir "$1")" "$2"
+}
+
+sessions_for() { # <dir> -> transcript ids for that directory, newest first
+    local d f
+    d=$(claude_project_dir "$1")
+    [ -d "$d" ] || return 0
+    ls -t "$d"/*.jsonl 2>/dev/null | while IFS= read -r f; do
+        f=${f##*/}
+        printf '%s\n' "${f%.jsonl}"
+    done
+}
+
+# Agents running right now, one "<tty> <claude|codex> <age in seconds>" per process.
+# The process list is used because #{pane_current_command} is unreliable: natively
+# installed claude shows up there as its version number (e.g. 2.1.347).
+running_agents() {
+    ps -A -o tty=,etime=,args= 2>/dev/null | awk '
+        function base(p) { sub(/^.*\//, "", p); return p }
+        function age(e,   n, t, d) {            # [[dd-]hh:]mm:ss -> seconds
+            d = 0
+            if (split(e, t, "-") == 2) { d = t[1]; e = t[2] }
+            n = split(e, t, ":")
+            return d * 86400 + (n == 3 ? t[1] * 3600 + t[2] * 60 + t[3] : t[1] * 60 + t[2])
+        }
+        {
+            name = base($3)
+            if (name ~ /^(node|bun|deno|bash|sh)$/) name = base($4)   # script installs
+            if (name == "claude" || name == "codex") print $1, name, age($2)
+        }'
+}
+
+# Age of the oldest <agent> on a pane tty; prints nothing when it isn't running.
+# Reads $AGENTS, which callers set to the output of running_agents.
+agent_age() { # <pane_tty> <agent>
+    awk -v t="${1#/dev/}" -v a="$2" \
+        '$1 == t && $2 == a && $3 >= max { max = $3; found = 1 } END { if (found) print max + 0 }' <<<"$AGENTS"
+}
+
+file_mtime() { # GNU stat first: BSD stat rejects -c without printing anything
+    stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null
+}

@@ -4,7 +4,8 @@
 # Usage: Run this script in a tmux popup
 
 # Format: "description|command_type:command"
-# command_type: cmd (tmux command), run (script in ~/.config/tmux), key (send keys), info (informational only)
+# command_type: cmd (tmux command), run (script in ~/.config/tmux),
+# after (same, but once this popup has closed), key (send keys), info (informational only)
 shortcuts=(
     "Create new window (prefix + c)|cmd:new-window"
     "Rename current window (prefix + ,)|prompt:#W:rename-window"
@@ -16,7 +17,7 @@ shortcuts=(
     ""
     "Create new worktree + agent window (prefix + w)|run:tmux-worktree new"
     "Switch worktree window (prefix + g)|run:tmux-worktree switch"
-    "Remove current worktree + window (prefix + X)|run:tmux-worktree remove"
+    "Remove current worktree + window (prefix + X)|after:tmux-worktree remove"
     "Save agent sessions (prefix + S)|run:tmux-session-save"
     ""
     "Split horizontally (prefix + |)|cmd:split-window -h -c '#{pane_current_path}'"
@@ -96,6 +97,11 @@ execute_command() {
             "run")
                 # Run a script from ~/.config/tmux inside this popup, from the pane's directory
                 (cd "$(tmux display-message -p '#{pane_current_path}')" && eval "$HOME/.config/tmux/$command")
+                ;;
+            "after")
+                # tmux can't show a menu while a popup is open, so start the script
+                # detached, just after this popup has closed
+                tmux run-shell -b "sleep 0.3; ~/.config/tmux/$command --window '$(tmux display-message -p '#{window_id}')'"
                 ;;
             "cmd")
                 # Execute tmux command (use eval to handle complex commands with quotes)

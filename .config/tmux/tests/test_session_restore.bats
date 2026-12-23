@@ -11,10 +11,16 @@ setup() {
     setup_sandbox
     export HOME="$FAKE_HOME"   # so claude_session_file resolves under the sandbox
     source "$SCRIPTS/tmux-session-restore"
-    CLAIMED=""; SKIPPED=""
+    SKIPPED=""; OPEN_N=0; WAIT_TICKS=0
     mkdir -p "$SAVE_DIR"   # so restore_all's SAVE_FILE is writable
 }
 teardown() { teardown_sandbox; }
+
+# fixture row: session window-index pane-id [session-tag] [agent-tag] [command] [dir] [pane-index]
+rpane() {
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "${8:-1}" "$3" \
+        "${5:--}" "${4:--}" "${6:-zsh}" "${7:-$FAKE_HOME}" >>"$PANES_FIXTURE"
+}
 
 # --- claude_session_file: path encoding -----------------------------------
 
@@ -29,7 +35,7 @@ teardown() { teardown_sandbox; }
     run restore_one home claude 2 "$FAKE_HOME" claude ghost-id
     [ "$status" -ne 0 ]              # returns non-zero (not counted as restored)
     # and it did NOT send a resume command
-    [ ! -f "$TEST_TMP/setopts.log" ] || ! grep -q ghost-id "$TEST_TMP/setopts.log"
+    [ ! -f "$TEST_TMP/setopts.log" ] || lacks -q ghost-id "$TEST_TMP/setopts.log"
 }
 
 @test "restore_one records a skipped stale row in SKIPPED" {
@@ -43,7 +49,7 @@ teardown() { teardown_sandbox; }
 @test "restore_one resumes a claude row whose transcript exists" {
     make_transcript "$FAKE_HOME" "live-1234"
     # fixture: a pane at session=home window_index=2 with empty @wt_session to target
-    printf 'home\t2\t%%5\t\n' >"$PANES_FIXTURE"
+    rpane home 2 %5
     run restore_one home claude 2 "$FAKE_HOME" claude live-1234
     [ "$status" -eq 0 ]
     # it re-tagged the target pane and sent the resume command (captured in tmux log)
@@ -53,7 +59,7 @@ teardown() { teardown_sandbox; }
 
 @test "restore_one re-tags the target pane with the session id" {
     make_transcript "$FAKE_HOME" "live-1234"
-    printf 'home\t2\t%%5\t\n' >"$PANES_FIXTURE"
+    rpane home 2 %5
     restore_one home claude 2 "$FAKE_HOME" claude live-1234
     grep -q "@wt_session .*live-1234\|live-1234" "$TEST_TMP/setopts.log"
 }
@@ -63,17 +69,18 @@ teardown() { teardown_sandbox; }
 @test "restore_one targets the pane matching session + window_index with empty tag" {
     make_transcript "$FAKE_HOME" "live-1234"
     # two panes in 'home': idx 2 (empty tag, should match) and idx 3 (already tagged)
-    printf 'home\t2\t%%50\t\nhome\t3\t%%51\tother-id\n' >"$PANES_FIXTURE"
+    rpane home 2 %50
+    rpane home 3 %51 other-id claude
     restore_one home claude 2 "$FAKE_HOME" claude live-1234
     # the resume must go to %50 (idx 2), not %51
     grep -q "send-keys -t %50" "$TMUX_LOG"
-    ! grep -q "send-keys -t %51" "$TMUX_LOG"
+    lacks -q "send-keys -t %51" "$TMUX_LOG"
 }
 
 # --- restore_one: codex is best-effort (resume --last), always proceeds ----
 
 @test "restore_one for codex uses resume --last (no transcript needed)" {
-    printf 'home\t2\t%%5\t\n' >"$PANES_FIXTURE"
+    rpane home 2 %5
     run restore_one home codex 2 "$FAKE_HOME" codex ""
     [ "$status" -eq 0 ]
     grep -q "codex resume --last" "$TMUX_LOG"
@@ -101,7 +108,8 @@ teardown() { teardown_sandbox; }
     printf 'home\twork\t2\t%s\tclaude\tlive-aaaa\n' "$FAKE_HOME" >"$SAVE_FILE"
     printf 'home\twork\t3\t%s\tclaude\tlive-bbbb\n' "$FAKE_HOME" >>"$SAVE_FILE"
     # panes for both window indexes, empty tags so they can be targeted
-    printf 'home\t2\t%%50\t\nhome\t3\t%%51\t\n' >"$PANES_FIXTURE"
+    rpane home 2 %50
+    rpane home 3 %51
     run restore_all
     [ "$status" -eq 0 ]
     grep -q "claude --resume live-aaaa" "$TMUX_LOG"
@@ -112,11 +120,12 @@ teardown() { teardown_sandbox; }
     make_transcript "$FAKE_HOME" "live-aaaa"   # bbbb has no transcript -> stale
     printf 'home\twork\t2\t%s\tclaude\tlive-aaaa\n' "$FAKE_HOME" >"$SAVE_FILE"
     printf 'home\twork\t3\t%s\tclaude\tghost-bbbb\n' "$FAKE_HOME" >>"$SAVE_FILE"
-    printf 'home\t2\t%%50\t\nhome\t3\t%%51\t\n' >"$PANES_FIXTURE"
+    rpane home 2 %50
+    rpane home 3 %51
     run restore_all
     [ "$status" -eq 0 ]
     grep -q "claude --resume live-aaaa" "$TMUX_LOG"
-    ! grep -q "ghost-bbbb" "$TMUX_LOG"
+    lacks -q "ghost-bbbb" "$TMUX_LOG"
 }
 
 @test "restore_all is a no-op with no save file" {
@@ -130,11 +139,11 @@ teardown() { teardown_sandbox; }
     make_transcript "$FAKE_HOME" "live-aaaa"
     printf 'home\twork\t2\t%s\tclaude\tlive-aaaa\n' "$FAKE_HOME" >"$SAVE_FILE"
     # the only matching pane is already tagged -> no empty-tag target -> new-window path
-    printf 'home\t2\t%%50\talready-tagged\n' >"$PANES_FIXTURE"
+    rpane home 2 %50 already-tagged claude
     run restore_all
     [ "$status" -eq 0 ]
     # it should NOT have sent a resume to the already-tagged pane %50
-    ! grep -q "send-keys -t %50" "$TMUX_LOG"
+    lacks -q "send-keys -t %50" "$TMUX_LOG"
 }
 
 # --- restore_rows: shared reporting (restored N · skipped M) ----------------
@@ -144,9 +153,81 @@ teardown() { teardown_sandbox; }
     # one live row, one stale row (ghost has no transcript)
     printf 'home\twork\t2\t%s\tclaude\tlive-aaaa\n'  "$FAKE_HOME" >"$SAVE_FILE"
     printf 'home\twork\t3\t%s\tclaude\tghost-bbbb\n' "$FAKE_HOME" >>"$SAVE_FILE"
-    printf 'home\t2\t%%50\t\nhome\t3\t%%51\t\n' >"$PANES_FIXTURE"
+    rpane home 2 %50
+    rpane home 3 %51
     run restore_all
     [ "$status" -eq 0 ]
     [[ "$output" == *"restored 1"* ]]
     [[ "$output" == *"skipped 1 stale"* ]]
+}
+
+# --- running restore again on a live server ---------------------------------
+
+@test "restore_all opens nothing when the agents are already running" {
+    make_transcript "$FAKE_HOME" "live-aaaa"
+    printf 'home\twork\t2\t%s\tclaude\tlive-aaaa\t1\n' "$FAKE_HOME" >"$SAVE_FILE"
+    printf 'home\twork\t3\t%s\tcodex\t-\t1\n' "$FAKE_HOME" >>"$SAVE_FILE"
+    rpane home 7 %50 live-aaaa claude claude      # moved to another window meanwhile
+    rpane home 3 %51 "" codex codex
+    run restore_all
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"restored 0"*"2 already open"* ]]
+    lacks -qE "send-keys|new-window|new-session" "$TMUX_LOG"
+}
+
+# --- never type into the wrong pane -----------------------------------------
+
+@test "restore_one resumes into the saved pane, not another one in the window" {
+    make_transcript "$FAKE_HOME" "live-1234"
+    rpane home 2 %5 "" "" zsh "$FAKE_HOME" 1
+    rpane home 2 %6 "" "" zsh "$FAKE_HOME" 2
+    restore_one home claude 2 "$FAKE_HOME" claude live-1234 2
+    grep -q "send-keys -t %6" "$TMUX_LOG"
+    lacks -q "send-keys -t %5" "$TMUX_LOG"
+}
+
+@test "restore_one opens a new window instead of typing into an editor" {
+    make_transcript "$FAKE_HOME" "live-1234"
+    rpane home 2 %5 "" "" nvim
+    restore_one home claude 2 "$FAKE_HOME" claude live-1234 1
+    lacks -q "send-keys -t %5" "$TMUX_LOG"
+    grep -q "send-keys -t %99" "$TMUX_LOG"
+}
+
+@test "restore_one opens a new window when the pane is in another directory" {
+    make_transcript "$FAKE_HOME" "live-1234"
+    rpane home 2 %5 "" "" zsh /somewhere/else
+    restore_one home claude 2 "$FAKE_HOME" claude live-1234 1
+    lacks -q "send-keys -t %5" "$TMUX_LOG"
+}
+
+@test "restore_one waits for a shell that is still starting" {
+    make_transcript "$FAKE_HOME" "live-1234"
+    rpane home 2 %5 "" "" pyenv
+    WAIT_TICKS=5
+    sleep() { : >"$PANES_FIXTURE"; rpane home 2 %5; }   # by the next look it's ready
+    restore_one home claude 2 "$FAKE_HOME" claude live-1234 1
+    grep -q "send-keys -t %5" "$TMUX_LOG"
+}
+
+@test "restore_one matches the session name exactly" {
+    make_transcript "$FAKE_HOME" "live-1234"
+    restore_one 1 claude 2 "$FAKE_HOME" claude live-1234 1
+    grep -q -- "has-session -t =1$" "$TMUX_LOG"
+    grep -q -- "new-window .*-t =1: " "$TMUX_LOG"
+}
+
+@test "restore_one sends no keys when no window could be opened" {
+    make_transcript "$FAKE_HOME" "live-1234"
+    tmux() { case $1 in new-window) return 1 ;; *) command tmux "$@" ;; esac; }
+    run restore_one home claude 2 "$FAKE_HOME" claude live-1234 1
+    [ "$status" -ne 0 ]
+    lacks -q "send-keys" "$TMUX_LOG"
+}
+
+@test "restore_all still reads snapshots without a pane index" {
+    printf 'home\twork\t3\t%s\tcodex\t\n' "$FAKE_HOME" >"$SAVE_FILE"
+    rpane home 3 %51
+    run restore_all
+    grep -q "send-keys -t %51" "$TMUX_LOG"
 }

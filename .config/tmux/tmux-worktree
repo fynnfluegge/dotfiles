@@ -14,7 +14,10 @@
 #                                   Interactively also asks for the tmux window name
 #                                   (defaults to the branch name).
 #   tmux-worktree switch                             jump to a worktree's window (prefix + g)
-#   tmux-worktree remove [-y]                        close window + remove worktree (prefix + X)
+#   tmux-worktree remove [-y] [--force] [--window <id>]
+#                                                   remove worktree + close window (prefix + X)
+#                                   -y skips the menu, but refuses to discard
+#                                   uncommitted changes unless --force is given too.
 #
 # Without arguments every command asks interactively (fzf), so it works in a popup.
 #
@@ -453,115 +456,159 @@ cmd_preview() { # fzf preview for cmd_switch
     fi
 }
 
-cmd_remove() {
-    local yes=""
-    [ "$1" = -y ] && yes=1
+# What removing worktree <path> would destroy, as "<changes> <submodules> <commits>":
+# uncommitted changes, initialised submodules (git deletes their local commits too), and
+# commits that no other branch or remote has. Fails if git can't tell.
+scan_worktree() { # <path>
+    local path=$1 branch changes subs commits
+    changes=$(git -C "$path" status --porcelain) || return 1
+    subs=$(git -C "$path" submodule status 2>/dev/null | grep -c '^[^-]')
+    branch=$(git -C "$path" symbolic-ref -q --short HEAD)
+    if [ -n "$branch" ]; then
+        commits=$(git -C "$path" rev-list --count HEAD --not --remotes --exclude="$branch" --branches) || return 1
+    else
+        commits=$(git -C "$path" rev-list --count HEAD --not --remotes --branches) || return 1
+    fi
+    echo "$(printf '%s' "$changes" | grep -c '') $subs $commits"
+}
 
-    local win path root branch
-    # Resolve the active window + its worktree via tmux formats, not the script's
-    # own $PWD: this runs from a key binding via run-shell (server context), where
-    # $PWD is tmux's cwd, not the pane's. @wt_path (set on every worktree window)
-    # is the primary source; fall back to the pane's current path for an untagged
-    # window.
-    win=$(tmux display-message -p '#{window_id}')
+cmd_remove() {
+    local yes="" force="" win=""
+    while [ $# -gt 0 ]; do
+        case $1 in
+            -y) yes=1; shift ;;
+            --force) force=discard; shift ;;
+            --window) win=$2; shift 2 ;;
+            *) die "unknown option: $1" ;;
+        esac
+    done
+
+    local path root branch
+    # Resolve the window + its worktree via tmux formats, not the script's own $PWD:
+    # this runs from a key binding via run-shell (server context), where $PWD is
+    # tmux's cwd, not the pane's. The binding passes the window it was pressed in.
+    # @wt_path (set on every worktree window) is the primary source; fall back to the
+    # pane's current path for an untagged window.
+    [ -n "$win" ] || win=$(tmux display-message -p '#{window_id}')
     path=$(tmux show-options -wqv -t "$win" @wt_path)
-    [ -n "$path" ] || path=$(git -C "$(tmux display-message -p '#{pane_current_path}')" rev-parse --show-toplevel 2>/dev/null)
+    [ -n "$path" ] || path=$(git -C "$(tmux display-message -p -t "$win" '#{pane_current_path}')" rev-parse --show-toplevel 2>/dev/null)
     [ -n "$path" ] || die "this window is not in a git worktree"
     [ -d "$path" ] || die "worktree is gone: $path (run git worktree prune)"
     root=$(main_worktree "$path")
     [ "$path" != "$root" ] || die "refusing to remove the main worktree: $root"
     branch=$(git -C "$path" symbolic-ref -q --short HEAD)
 
-    # The dirty/lost scan (git status + rev-list) can be slow on a big repo with a
-    # cold cache, so run it in the background and let the confirm menu appear
-    # instantly. Warnings surface on the tmux status line the moment the scan
-    # finishes, and _confirm_remove reads the result to decide on --force.
-    #
-    # The window/path/root/branch are written to a metafile (not passed on the menu
-    # command line): tmux display-menu parses its item command itself, and threading
-    # %q-quoted paths with spaces through that nested `run-shell -b "..."` string is
-    # fragile and silently breaks. So the menu command carries only two safe paths
-    # (this script + the metafile) and _confirm_remove reads the rest from the file.
-    local base; base=$(mktemp "${TMPDIR:-/tmp}/wt-check.XXXXXX")
-    local checkfile="$base.scan" metafile="$base.meta"; rm -f "$base"
-    printf '%s\t%s\t%s\t%s\n' "$win" "$path" "$root" "$branch" >"$metafile"
-    {
-        local d l warn=""
-        d=$(git -C "$path" status --porcelain | wc -l | tr -d ' ')
+    # git refuses to remove a locked worktree, so say so before touching anything
+    [ ! -e "$(git -C "$path" rev-parse --absolute-git-dir)/locked" ] ||
+        die "worktree is locked: $path (run git worktree unlock)"
+
+    # The scan can take a moment on a big repo with a cold cache. It has to finish
+    # before the menu opens: the menu must show what would be lost.
+    [ -n "$yes" ] || tmux display-message "tmux-worktree: checking ${branch:-$path} …" 2>/dev/null
+    local scan changes subs commits
+    scan=$(scan_worktree "$path") || die "git status failed in $path, not removing it"
+    read -r changes subs commits <<<"$scan"
+
+    local risky="" warn=()
+    if [ "$changes" -gt 0 ]; then
+        risky=1
+        warn+=("-⚠ $changes uncommitted change(s) will be DELETED" "" "")
+    fi
+    if [ "$subs" -gt 0 ]; then
+        risky=1
+        warn+=("-⚠ $subs submodule(s) incl. unpushed commits will be DELETED" "" "")
+    fi
+    if [ "$commits" -gt 0 ]; then
         if [ -n "$branch" ]; then
-            l=$(git -C "$path" rev-list --count HEAD --not --remotes --exclude="$branch" --branches)
+            warn+=("-$commits commit(s) only on this branch: the branch is kept" "" "")
         else
-            l=$(git -C "$path" rev-list --count HEAD --not --remotes --branches)
+            warn+=("-$commits commit(s) on no branch: kept as a rescue-… branch" "" "")
         fi
-        printf '%s %s\n' "$d" "$l" >"$checkfile"
-        [ "$d" -gt 0 ] && warn="⚠ $d uncommitted change(s) will be DELETED"
-        [ "$l" -gt 0 ] && warn="${warn:+$warn · }⚠ $l commit(s) only on this branch (branch kept unless merged)"
-        [ -n "$warn" ] && tmux display-message "tmux-worktree: $warn" 2>/dev/null
-    } &
+    fi
 
     if [ -n "$yes" ]; then
-        # non-interactive: skip the menu, confirm straight away
-        cmd_confirm_remove "$metafile"
+        [ -z "$risky" ] || [ -n "$force" ] ||
+            die "$path has $changes uncommitted change(s) and $subs submodule(s); add --force to discard them"
+    fi
+
+    # The window/path/root/branch are written to a metafile (one per line, not passed on
+    # the menu command line): tmux display-menu parses its item command itself, and
+    # threading %q-quoted paths with spaces through that nested `run-shell -b "..."`
+    # string is fragile and silently breaks. So the menu command carries only two safe
+    # paths (this script + the metafile) and _confirm_remove reads the rest from the file.
+    # Cancel leaves the file behind, so prune old ones here.
+    find "${TMPDIR:-/tmp}" -maxdepth 1 -name 'wt-check.*' -type f -mmin +60 -delete 2>/dev/null
+    local metafile; metafile=$(mktemp "${TMPDIR:-/tmp}/wt-check.XXXXXX") || die "mktemp failed"
+    printf '%s\n' "$win" "$path" "$root" "$branch" >"$metafile"
+    local worker; worker="$(printf '%q' "$SELF") _confirm_remove $(printf '%q' "$metafile")"
+
+    if [ -n "$yes" ]; then
+        # detached (run-shell -b), so it survives closing the window we may run in
+        tmux run-shell -b "$worker $force"
         return
     fi
 
-    # Native selection menu: no input field, "Remove" preselected (-C 1, the 2nd
-    # selectable item), Esc closes. The Remove item launches the worker detached
-    # (run-shell -b) so it outlives the keybind. Cancel/Esc dismiss and leave the
-    # worker's temp files for _confirm_remove to clean up only on actual removal —
-    # so stale files accrue on cancel; prune them opportunistically here.
+    # Native selection menu: no input field, Esc closes. Lines starting with "-" are
+    # shown but can't be selected (hence the "--", or tmux takes them for options). If nothing would be lost "Remove" is preselected,
+    # otherwise "Cancel" is and discarding needs an explicit choice.
     # -S/-H tint the border and selected line with the turquoise accent; -b rounded
     # matches the fzf popups.
-    find "${TMPDIR:-/tmp}" -maxdepth 1 -name 'wt-check.*' -type f -mmin +60 -delete 2>/dev/null
-    tmux display-menu -b rounded -C 1 \
+    local start=0 item="Remove worktree" key=r
+    if [ -n "$risky" ]; then
+        item="Discard changes and remove worktree"
+        key=D
+        worker="$worker discard"
+    else
+        start=$((${#warn[@]} / 3 + 1))
+    fi
+    tmux display-menu -b rounded -C "$start" \
         -S "fg=$WT_ACCENT" -H "bg=$WT_ACCENT,fg=#1e1e2e" \
         -T "#[fg=$WT_ACCENT] 󰅖 remove ${branch:-(detached)} " \
-        -x C -y C \
+        -x C -y C -- \
+        ${warn[@]+"${warn[@]}"} \
         "Cancel" q "" \
         "" \
-        "Remove worktree" r "run-shell -b '$(printf '%q' "$SELF") _confirm_remove $(printf '%q' "$metafile")'"
+        "$item" "$key" "run-shell -b '$worker'"
 }
 
 # Worker: runs after the user confirms removal (from the menu or -y). Reads the
-# window/path/root/branch from the metafile written by cmd_remove, closes the
-# worktree's window(s), and hands the git removal to a detached _do_remove.
-cmd_confirm_remove() { # <metafile>
-    local metafile=$1 win path root branch
-    IFS=$'\t' read -r win path root branch <"$metafile" 2>/dev/null
-    [ -n "$path" ] || { rm -f "$metafile" "$metafile".scan; return 1; }
-    local checkfile="${metafile%.meta}.scan"
+# window/path/root/branch from the metafile written by cmd_remove, removes the worktree,
+# and closes its window(s) only if that worked: when git refuses, the agent stays alive.
+cmd_confirm_remove() { # <metafile> [discard]
+    local metafile=$1 discard=$2 win="" path="" root="" branch="" w
+    { read -r win; IFS= read -r path; IFS= read -r root; IFS= read -r branch; } <"$metafile" 2>/dev/null
+    rm -f "$metafile"
+    [ -n "$path" ] || return 1
 
-    # result needed for --force; wait if the scan is still running
-    local tries=0
-    while [ ! -s "$checkfile" ] && [ $tries -lt 100 ]; do sleep 0.05; tries=$((tries + 1)); done
-    local dirty=0 lost=0
-    read -r dirty lost < "$checkfile" 2>/dev/null
-    rm -f "$checkfile" "$metafile"
+    tmux display-message "tmux-worktree: removing ${branch:-$path} …" 2>/dev/null
+    cmd_do_remove "$root" "$path" "$branch" "$discard" || return 1
 
-    # Close the window(s) first for instant feedback, then remove the worktree in
-    # the background: "git worktree remove" can take a second or two on big repos,
-    # and there's no reason to stare at the dying window while it runs.
-    local w
     for w in $(tmux list-windows -a -F '#{window_id}	#{@wt_path}' |
         awk -F'\t' -v p="$path" '$2 == p { print $1 }'); do
         [ "$w" != "$win" ] && kill_worktree_window "$w"
     done
-
-    # Hand the removal to tmux (run-shell -b) so it outlives this popup, which
-    # closes the instant the window below it is killed.
-    local force=""
-    [ "${dirty:-0}" -gt 0 ] && force="--force"
-    tmux run-shell -b "$(printf '%q' "$SELF") _do_remove $(printf '%q' "$root") $(printf '%q' "$path") $(printf '%q' "$branch") $force"
-
     kill_worktree_window "$win"
 }
 
-cmd_do_remove() { # background worker: cmd_do_remove <root> <path> <branch> [--force]
-    local root=$1 path=$2 branch=$3 force=$4 err msg
+cmd_do_remove() { # cmd_do_remove <root> <path> <branch> [discard]
+    local root=$1 path=$2 branch=$3 discard=$4 err msg rescue=""
+    # Without "discard" there is no --force, so git itself still refuses if changes
+    # appeared after the menu was opened.
     local fargs=()
-    [ "$force" = --force ] && fargs=(--force)
-    if ! err=$(git -C "$root" worktree remove "${fargs[@]}" "$path" 2>&1); then
-        tmux display-message "tmux-worktree: $(tail -1 <<<"$err")" 2>/dev/null
+    [ "$discard" = discard ] && fargs=(--force)
+
+    # On a detached HEAD no branch protects the commits: give them one first.
+    if ! git -C "$path" symbolic-ref -q HEAD >/dev/null &&
+        [ "$(git -C "$path" rev-list --count HEAD --not --remotes --branches)" != 0 ]; then
+        rescue="rescue-$(git -C "$path" rev-parse --short HEAD)"
+        if ! err=$(git -C "$path" branch "$rescue" HEAD 2>&1); then
+            tmux display-message "tmux-worktree: not removed, could not keep its commits: $(tail -1 <<<"$err")" 2>/dev/null
+            return 1
+        fi
+    fi
+
+    if ! err=$(git -C "$root" worktree remove ${fargs[@]+"${fargs[@]}"} "$path" 2>&1); then
+        tmux display-message "tmux-worktree: not removed: $(tail -1 <<<"$err")" 2>/dev/null
         return 1
     fi
     msg="removed worktree ${branch:-$path}"
@@ -573,11 +620,13 @@ cmd_do_remove() { # background worker: cmd_do_remove <root> <path> <branch> [--f
             msg="$msg (branch kept: not merged, delete with git branch -D $branch)"
         fi
     fi
+    [ -n "$rescue" ] && msg="$msg (commits kept on branch $rescue)"
     git -C "$root" worktree prune
     # drop the <repo>.worktrees parent if this was the last worktree in it
     # (rmdir is a no-op when the dir still has siblings)
     rmdir "$(dirname "$path")" 2>/dev/null
     tmux display-message "$msg" 2>/dev/null
+    return 0
 }
 
 kill_worktree_window() { # kill a window, keeping its session alive if it's the last one
@@ -586,7 +635,7 @@ kill_worktree_window() { # kill a window, keeping its session alive if it's the 
     count=$(tmux list-windows -t "$sess" -F '#{window_id}' | grep -c .)
     # killing the last window in a session destroys the session and detaches the
     # client: open a fresh shell window there first so only the tab goes away
-    [ "$count" -le 1 ] && tmux new-window -t "$sess"
+    [ "$count" -le 1 ] && tmux new-window -t "$sess:"
     tmux kill-window -t "$w"
 }
 
@@ -599,7 +648,6 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
         remove) shift; cmd_remove "$@" ;;
         _preview) shift; cmd_preview "$@" ;;
         _confirm_remove) shift; cmd_confirm_remove "$@" ;;
-        _do_remove) shift; cmd_do_remove "$@" ;;
-        *) sed -n '3,9p' "$SELF" | sed 's/^# \{0,1\}//'; exit 1 ;;
+        *) sed -n '3,22p' "$SELF" | sed 's/^# \{0,1\}//'; exit 1 ;;
     esac
 fi

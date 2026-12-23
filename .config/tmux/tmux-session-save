@@ -1,75 +1,104 @@
 #!/usr/bin/env bash
 
-# tmux-session-save - snapshot agent (claude/codex) sessions across all tmux windows
+# tmux-session-save - snapshot running agent (claude/codex) sessions across all tmux windows
 #
-# Records one row per pane tagged with @wt_session (claude) or @wt_agent (codex), so
+# Records one row per pane tagged with @wt_agent whose agent is still running, so
 # tmux-session-restore can bring each conversation back after a tmux restart - including
 # several sessions that share one directory. Tags are set by tmux-worktree's open_window
 # and by the tmux-session-tag plugin's SessionStart hook (.claude/skills/tmux-session-tag).
 # Run via `prefix + S`.
+
+. "$(dirname "${BASH_SOURCE[0]}")/tmux-agent-lib"
 
 SAVE_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/tmux/tmux-worktree"
 SAVE_FILE="$SAVE_DIR/sessions.tsv"
 
 mkdir -p "$SAVE_DIR" || { echo "tmux-session-save: cannot create $SAVE_DIR" >&2; exit 1; }
 
-# Keep the previous snapshot as a backup.
-[ -f "$SAVE_FILE" ] && cp -p "$SAVE_FILE" "$SAVE_FILE.bak"
-
-# claude stores sessions at ~/.claude/projects/<dir with / and . as ->/<id>.jsonl
-claude_session_file() { # <dir> <id>
-    local enc; enc=$(printf '%s' "$1" | sed 's/[/.]/-/g')
-    echo "$HOME/.claude/projects/$enc/$2.jsonl"
+report() {
+    tmux display-message "tmux-worktree: $*" 2>/dev/null
+    echo "$*"
 }
 
-# newest transcript id for a cwd (used to backfill panes started with --continue,
-# which never get a @wt_session tag because the id isn't known at launch)
-newest_session_for() { # <dir>
-    local d; d="$HOME/.claude/projects/$(printf '%s' "$1" | sed 's/[/.]/-/g')"
-    [ -d "$d" ] || return 0
-    local f; f=$(ls -t "$d"/*.jsonl 2>/dev/null | head -1)
-    [ -n "$f" ] || return 0
-    f=${f##*/}; printf '%s' "${f%.jsonl}"
+# Is the existing snapshot from an earlier tmux server? Then it may not have been
+# restored yet, and must not be lost.
+from_old_server=""
+if [ -s "$SAVE_FILE" ]; then
+    server_start=$(tmux display-message -p '#{start_time}' 2>/dev/null)
+    case $server_start in
+        '' | *[!0-9]*) ;;
+        *) [ "$(file_mtime "$SAVE_FILE")" -lt "$server_start" ] && from_old_server=1 ;;
+    esac
+fi
+
+# Tab is IFS whitespace, so `read` would swallow empty fields: use "-" for those.
+AGENTS=$(running_agents)
+panes=$(tmux list-panes -a -F \
+    '#{session_name}	#{window_name}	#{window_index}	#{pane_current_path}	#{?@wt_agent,#{@wt_agent},-}	#{?@wt_session,#{@wt_session},-}	#{pane_index}	#{pane_tty}')
+
+# First pass: collect every id that is known to be right, so that backfilling one pane
+# below can never take the conversation of another pane, whatever their order.
+used_ids=" "
+while IFS=$'\t' read -r _ _ _ dir agent sid _ tty; do
+    [ "$agent" = claude ] && [ "$sid" != - ] || continue
+    [ -n "$(agent_age "$tty" claude)" ] || continue
+    [ -f "$(claude_session_file "$dir" "$sid")" ] && used_ids="$used_ids$sid "
+done <<<"$panes"
+
+# Newest unused transcript for a directory. With <min-mtime>, only one written since.
+backfill_id() { # <dir> [min-mtime]
+    local id
+    for id in $(sessions_for "$1"); do
+        case "$used_ids" in *" $id "*) continue ;; esac
+        [ -n "$2" ] && [ "$(file_mtime "$(claude_session_file "$1" "$id")")" -lt "$2" ] && return
+        echo "$id"
+        return
+    done
 }
 
-# One record per pane that has an agent tag. Fields are tab-separated:
-#   session_name  window_name  window_index  pane_dir  agent  session_id
-# panes without @wt_agent are skipped. For claude panes without a @wt_session (e.g.
-# started with --continue), fall back to the newest transcript for the pane's cwd so
-# the session is still restorable. claude rows whose transcript file doesn't exist
-# yet (session opened but never used) are skipped: they can't be resumed, and keeping
-# them would make restore silently do nothing.
+# Second pass: one row per running agent. Fields are tab-separated:
+#   session_name  window_name  window_index  pane_dir  agent  session_id  pane_index
+tmpfile=$(mktemp "$SAVE_DIR/.sessions.XXXXXX") || exit 1
+trap 'rm -f "$tmpfile"' EXIT
+now=$(date +%s)
 skipped_empty=0
-used_ids=" "   # ids already assigned this run, so two untagged same-dir panes
-              # don't both backfill to the same newest transcript
-: >"$SAVE_FILE"
-while IFS=$'\t' read -r sname wname widx dir agent sid; do
-    [ -n "$agent" ] || continue
+while IFS=$'\t' read -r sname wname widx dir agent sid pidx tty; do
+    [ -n "$agent" ] && [ "$agent" != - ] || continue
+    # the tag outlives the agent: don't bring back one that was quit
+    age=$(agent_age "$tty" "$agent")
+    [ -n "$age" ] || continue
     if [ "$agent" = claude ]; then
-        # The tagged id is usually exact (SessionStart hook). But it can be empty
-        # (pane predates the hook) or stale — e.g. a pre-compaction / superseded id
-        # that has no transcript of its own while the live conversation sits under a
-        # different id in the same cwd. In both cases fall back to the newest
-        # transcript for this cwd, which is the session actually in use. The used_ids
-        # guard stops two same-cwd panes grabbing the same transcript.
-        if [ -z "$sid" ] || [ ! -f "$(claude_session_file "$dir" "$sid")" ]; then
-            cand=$(newest_session_for "$dir")
-            case "$used_ids" in *" $cand "*) cand="" ;; esac
-            sid=$cand
+        if [ "$sid" = - ]; then
+            # started with --continue before the hook could tag it
+            sid=$(backfill_id "$dir")
+        elif [ ! -f "$(claude_session_file "$dir" "$sid")" ]; then
+            # Either a brand-new session without content, or an id that was superseded
+            # (e.g. by compaction). Only in the second case has another transcript been
+            # written since this claude started.
+            sid=$(backfill_id "$dir" $((now - age)))
         fi
-        if [ -z "$sid" ] || [ ! -f "$(claude_session_file "$dir" "$sid")" ]; then
+        if [ -z "$sid" ]; then
             skipped_empty=$((skipped_empty + 1))
             continue
         fi
         used_ids="$used_ids$sid "
     fi
-    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$sname" "$wname" "$widx" "$dir" "$agent" "$sid" >>"$SAVE_FILE"
-done < <(tmux list-panes -a -F \
-    '#{session_name}	#{window_name}	#{window_index}	#{pane_current_path}	#{@wt_agent}	#{@wt_session}')
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+        "$sname" "$wname" "$widx" "$dir" "$agent" "$sid" "$pidx" >>"$tmpfile"
+done <<<"$panes"
 
-count=$(wc -l <"$SAVE_FILE" | tr -d ' ')
+count=$(wc -l <"$tmpfile" | tr -d ' ')
+skipped_msg=""
+[ "$skipped_empty" -gt 0 ] && skipped_msg=" (skipped $skipped_empty with no transcript yet)"
 
-msg="saved ${count} agent session(s)"
-[ "$skipped_empty" -gt 0 ] && msg="$msg (skipped $skipped_empty with no transcript yet)"
-tmux display-message "tmux-worktree: $msg → $SAVE_FILE" 2>/dev/null
-echo "$msg to $SAVE_FILE"
+if [ "$count" -eq 0 ] && [ -n "$from_old_server" ]; then
+    report "no agents running$skipped_msg, kept the snapshot from before the restart"
+    exit 0
+fi
+
+# The .bak is the last snapshot of the previous tmux server. It is only replaced once
+# per server, so saving repeatedly can't wipe it.
+[ -n "$from_old_server" ] && cp -p "$SAVE_FILE" "$SAVE_FILE.bak"
+mv -f "$tmpfile" "$SAVE_FILE" || exit 1
+
+report "saved $count agent session(s)$skipped_msg → $SAVE_FILE"
