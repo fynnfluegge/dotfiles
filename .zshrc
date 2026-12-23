@@ -5,13 +5,18 @@ if [[ -r "${XDG_CACHE_HOME:-$HOME/.cache}/p10k-instant-prompt-${(%):-%n}.zsh" ]]
   source "${XDG_CACHE_HOME:-$HOME/.cache}/p10k-instant-prompt-${(%):-%n}.zsh"
 fi
 
+# Linux terminals usually start non-login shells, which skip .zprofile
+if [[ $OSTYPE == linux* && -z $ZPROFILE_LOADED && -f $HOME/.zprofile ]]; then
+  source $HOME/.zprofile
+fi
+
 KEYTIMEOUT=100
 
 export ZSH="$HOME/.zsh"
 export ZSH_CUSTOM="$ZSH/custom"
 
 # completion cache file path
-export ZSH_COMPDUMP=$ZSH/cache/.zcompdump-$USER
+export ZSH_COMPDUMP=$ZSH/cache/.zcompdump-$USER-$ZSH_VERSION
 
 # ranger preview highlight style
 export HIGHLIGHT_STYLE=dusk
@@ -55,10 +60,8 @@ plugins=(
  kubectl
  python
  pyenv
- poetry
  zsh-syntax-highlighting
  zsh-autosuggestions
- conda-zsh-completion
  # zsh-vi-mode
 )
 # ----------------- #
@@ -70,22 +73,19 @@ source $ZSH/oh-my-zsh.sh
 export FZF_DEFAULT_OPTS='--height 40% --layout=reverse --border'
 [ -f $HOME/.fzf/fzf-git.sh/fzf-git.sh ] && source $HOME/.fzf/fzf-git.sh/fzf-git.sh
 
-# Enable open vs code from terminal
-code () { VSCODE_CWD="$PWD" open -n -b "com.microsoft.VSCode" --args $* ;}
-
-if [ ! -L "$HOME/Library/Application Support/Code/User/settings.json" ]; then
- ln -s \
-   $HOME/.config/vscode/settings.json \
-   $HOME/Library/Application\ Support/Code/User/settings.json
+# VS Code: open from terminal and link settings
+if [[ $OSTYPE == darwin* ]]; then
+  code () { VSCODE_CWD="$PWD" open -n -b "com.microsoft.VSCode" --args $* ;}
+  VSCODE_USER_DIR="$HOME/Library/Application Support/Code/User"
+else
+  VSCODE_USER_DIR="$HOME/.config/Code/User"
 fi
-if [ ! -L "$HOME/Library/Application Support/Code/User/keybindings.json" ]; then
- ln -s \
-   $HOME/.config/vscode/keybindings.json \
-   $HOME/Library/Application\ Support/Code/User/keybindings.json
+if [ -d "$VSCODE_USER_DIR" ]; then
+  for _file in settings.json keybindings.json; do
+    [ -L "$VSCODE_USER_DIR/$_file" ] || ln -s "$HOME/.config/vscode/$_file" "$VSCODE_USER_DIR/$_file"
+  done
+  unset _file
 fi
-
-# Enable zoxide shell
-eval "$(zoxide init zsh)"
 
 # only show last dir in prompt
 # function zsh_directory_name() {
@@ -110,7 +110,7 @@ alias rr="ranger"
 alias rrzsh="f(){ rr --selectfile=$HOME/.zsh/.git };f"
 alias rrconfig="f(){ rr --selectfile=$HOME/.config/ranger };f"
 alias fb=$HOME/.scripts/fzfbookmarks.sh
-alias ls="eza --icons=always"
+(( $+commands[eza] )) && alias ls="eza --icons=always"
 alias ta="tmux attach -t"
 alias tl='tmux list-sessions'
 alias tn='tmux new-session -s $(basename "$PWD")'
@@ -118,3 +118,10 @@ alias gitmergeconflicts="git mergetool --no-prompt --tool=vimdiff"
 alias c="clear"
 
 [ -f $HOME/.zcustomaliases ] && source $HOME/.zcustomaliases
+
+
+# Added by Antigravity CLI installer
+export PATH="$HOME/.local/bin:$PATH"
+
+# kimi-code
+export PATH="$HOME/.kimi-code/bin:$PATH"
