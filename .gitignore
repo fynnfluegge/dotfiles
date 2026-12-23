@@ -23,6 +23,7 @@
 !.config/tmux/tmux-session-restore
 !.config/tmux/tmux-session-migrate
 !.config/tmux/CLAUDE-TMUX-RESURRECT.md
+!.config/tmux/README.md
 !.config/tmux/tmux-shortcuts
 !.config/tmux/tmux-worktree
 !.config/tmux/tests
