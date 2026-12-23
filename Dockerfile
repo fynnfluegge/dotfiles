@@ -174,9 +174,6 @@ RUN source $HOME/.zprofile && nvm install $NODE_VERSION && nvm use $NODE_VERSION
 # Ensure pip is installed and upgrade it
 RUN source $HOME/.zprofile && pip3 install --upgrade pip --break-system-packages
 
-# Install tldr
-RUN source $HOME/.zprofile && pip3 install tldr
-
 # Ensure pipx is installed
 RUN pipx ensurepath
 
@@ -242,9 +239,6 @@ RUN LAZYGIT_VERSION=$(curl -s https://api.github.com/repos/jesseduffield/lazygit
     && tar -xf lazygit.tar.gz \
     && mv lazygit /usr/local/bin/ \
     && rm lazygit.tar.gz
-
-# ------------------- Install zoxide ------------------- #
-RUN curl -sSfL https://raw.githubusercontent.com/ajeetdsouza/zoxide/main/install.sh | sh
 
 # Clean up to reduce image size
 RUN apt-get clean && rm -rf /var/lib/apt/lists/*
