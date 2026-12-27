@@ -57,7 +57,7 @@ shortcuts=(
     "Restore session state (prefix + Ctrl-r)|info:Press prefix + Ctrl-r to restore session"
     ""
     "Command prompt (prefix + :)|cmd:command-prompt"
-    "List all key bindings (prefix + ?)|cmd:list-keys"
+    "List all key bindings (prefix + Alt-?, cheat sheet: prefix + ?)|cmd:list-keys"
     "Show clock (prefix + t)|cmd:clock-mode"
     "Reload config (prefix + r)|cmd:source-file ~/.config/tmux/tmux.conf"
 )

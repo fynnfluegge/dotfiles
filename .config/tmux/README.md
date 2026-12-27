@@ -6,8 +6,9 @@ worktree windows for running coding agents in parallel, and
 conversations back after a tmux restart.
 
 The prefix is the tmux default, `Ctrl-b`: `prefix + c` means press `Ctrl-b`, let go,
-then press `c`. Keys marked *no prefix* work directly. Forgot a binding? `prefix + h`
-opens a searchable list of the common ones and runs the one you pick.
+then press `c`. Keys marked *no prefix* work directly. Forgot a binding? `prefix + ?`
+shows a cheat sheet of all of them, and `prefix + h` opens a searchable list of the
+common ones and runs the one you pick.
 
 ## Files
 
@@ -32,6 +33,7 @@ runs it on the first start, so there's nothing to install by hand.
 | [catppuccin-tmux](https://github.com/dreamsofcode-io/catppuccin-tmux) | Theme (mocha) and status bar |
 | [tmux-yank](https://github.com/tmux-plugins/tmux-yank) | Copying to the system clipboard |
 | [tmux-resurrect](https://github.com/tmux-plugins/tmux-resurrect) | Saving and restoring sessions, windows and panes |
+| [tmux-cheatsheet](https://github.com/james1236/tmux-cheatsheet) | Cheat sheet of all key bindings on `prefix + ?` (needs Python 3.6+) |
 
 ## Keymaps
 
@@ -40,12 +42,16 @@ runs it on the first start, so there's nothing to install by hand.
 | Key | Action |
 | --- | ------ |
 | `prefix + h` | Shortcuts popup: search the common bindings and run one |
-| `prefix + ?` | List every key binding |
+| `prefix + ?` | Cheat sheet of every key binding, grouped by category (tmux-cheatsheet). `m` shows or hides the rarer keys, `l` switches to a single list, any other key closes it |
+| `prefix + Alt-?` | tmux's built-in list of key bindings |
 | `prefix + :` | tmux command prompt |
 | `prefix + r` | Reload `tmux.conf` (`prefix + R` from tmux-sensible does the same) |
 | `prefix + I` | Install the plugins listed in `tmux.conf` (tpm) |
 | `prefix + U` | Update plugins (tpm) |
 | `prefix + Alt-u` | Remove plugins that are no longer in `tmux.conf` (tpm) |
+
+To give a new key a label and section in the cheat sheet, bind it with a note:
+`bind-key -N 'Worktrees: switch worktree' g …`. Keys without one get a generated label.
 
 ### Sessions
 
