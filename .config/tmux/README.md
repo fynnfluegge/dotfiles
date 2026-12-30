@@ -157,13 +157,33 @@ worktree is never removed.
 the branch name become dashes). Set `TMUX_WT_ROOT` to use
 `$TMUX_WT_ROOT/<repo>/<branch>` instead.
 
+**`node_modules`:** a new worktree uses the packages installed in the main checkout, so
+there is nothing to install first. The folder itself is real, and each package in it is a
+link. This includes subfolders and monorepos, where the repo's own packages lead to the
+worktree's code.
+
+- Installing or removing packages in a worktree (npm, pnpm, yarn) doesn't change the main
+  checkout. yarn 1 can fail on the first try; run it again.
+- Updating packages in the main checkout updates them for its worktrees too. The same goes
+  for anything that writes into an installed package, in either place.
+- Two tools have trouble with linked packages: React Native without Expo can't bundle
+  them, and Vite's dev server doesn't serve files from them, such as fonts (its builds are
+  fine). Give those repos a copy instead, with this `.worktree-setup`. It takes about 20
+  seconds for 80,000 files:
+
+  ```sh
+  #!/bin/sh
+  # -c (macOS only) shares the disk space with the original; on Linux use cp -R
+  cp -cR "$TMUX_WT_MAIN/node_modules" node_modules
+  ```
+
 **Optional files in the repo root:**
 
 - `.worktreeinclude`: gitignored files to copy into each new worktree, one git pathspec
   per line (for example `apps/web/.env*`). Without the file, `.env*` is copied.
 - `.worktree-setup`: an executable that runs in the new window's shell pane, for
-  example `pnpm install`. `$TMUX_WT_MAIN` points to the main checkout, so it can share
-  dependencies: `ln -s "$TMUX_WT_MAIN/node_modules" node_modules`.
+  example `pnpm install`. `$TMUX_WT_MAIN` points to the main checkout. With this file
+  `node_modules` aren't linked, because the script takes care of them.
 
 **Environment:** `TMUX_WT_AGENTS` sets the agents to offer (default `claude,codex`);
 `TMUX_WT_AGENT` always starts that agent and skips the picker (`shell` for none).

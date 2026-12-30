@@ -113,6 +113,100 @@ stub_open_window() { open_window() { echo "open_window $*" >"$TEST_TMP/open.log"
     [[ "$output" =~ experiment-[a-z0-9]+ ]]
 }
 
+# --- node_modules: linked to the packages of the main checkout --------------
+
+package() { mkdir -p "$1" && echo '{}' >"$1/package.json"; }
+
+# A monorepo with installed packages. Its ignore rule "node_modules/" matches only real
+# folders, not links.
+make_installed_repo() {
+    make_repo
+    ROOT="$(cd "$REPO" && pwd -P)"
+    WT="$(cd "$TEST_TMP" && pwd -P)/wt/repo/experiment"
+    package "$ROOT/webapp"
+    package "$ROOT/packages/ui"
+    printf 'node_modules/\ndist/\n' >"$ROOT/.gitignore"
+    git -C "$ROOT" add -A
+    git -C "$ROOT" commit -q -m app
+    package "$ROOT/node_modules/foo"
+    package "$ROOT/node_modules/@types/foo"
+    package "$ROOT/webapp/node_modules/bar"
+    mkdir -p "$ROOT/node_modules/@acme" "$ROOT/node_modules/.bin"
+    ln -s ../../packages/ui "$ROOT/node_modules/@acme/ui"
+    ln -s ../@acme/ui/package.json "$ROOT/node_modules/.bin/ui"
+}
+new_worktree() { # worktree $WT on branch experiment, off the branch of the main checkout
+    (
+        cd "$ROOT" || exit 1
+        open_window() { :; }
+        TMUX_WT_ROOT="$TEST_TMP/wt" TMUX_WT_AGENT=shell cmd_new experiment --base tmux-worktree-windows
+    ) >/dev/null
+}
+
+@test "new links each package to the main checkout, also in subfolders" {
+    make_installed_repo
+    touch "$ROOT/node_modules/.package-lock.json"
+    new_worktree
+    [ "$(readlink "$WT/node_modules/foo")" = "$ROOT/node_modules/foo" ]
+    [ "$(readlink "$WT/node_modules/@types/foo")" = "$ROOT/node_modules/@types/foo" ]
+    [ "$(readlink "$WT/webapp/node_modules/bar")" = "$ROOT/webapp/node_modules/bar" ]
+    # npm would write its record of the worktree's packages into the main checkout
+    [ ! -e "$WT/node_modules/.package-lock.json" ]
+}
+
+@test "links stay out of git status, and removing the worktree keeps the packages" {
+    make_installed_repo
+    new_worktree
+    [ -d "$WT/node_modules" ]
+    [ -z "$(git -C "$WT" status --porcelain)" ]
+    run cmd_do_remove "$ROOT" "$WT" experiment
+    [ "$status" -eq 0 ]
+    [ ! -e "$WT" ]
+    [ -f "$ROOT/node_modules/foo/package.json" ]
+    [ -f "$ROOT/packages/ui/package.json" ]
+}
+
+@test "packages and commands of a monorepo lead to the worktree's own code" {
+    make_installed_repo
+    new_worktree
+    [ "$WT/node_modules/@acme/ui" -ef "$WT/packages/ui" ]
+    [ "$WT/node_modules/.bin/ui" -ef "$WT/packages/ui/package.json" ]
+}
+
+@test "pnpm: packages and commands from its store work, but the store isn't shared" {
+    make_installed_repo
+    package "$ROOT/node_modules/.pnpm/baz@1/node_modules/baz"
+    ln -s .pnpm/baz@1/node_modules/baz "$ROOT/node_modules/baz"
+    echo 'exec node "$basedir/../.pnpm/baz@1/node_modules/baz/cli.js" "$@"' >"$ROOT/node_modules/.bin/baz"
+    echo 'exec node "$basedir/../@acme/ui/cli.js" "$@"' >"$ROOT/node_modules/.bin/ui-script"
+    new_worktree
+    [ "$WT/node_modules/baz" -ef "$ROOT/node_modules/.pnpm/baz@1/node_modules/baz" ]
+    [ "$WT/node_modules/.bin/baz" -ef "$ROOT/node_modules/.bin/baz" ]
+    # starts the worktree's own package, so it has to be a copy
+    [ -f "$WT/node_modules/.bin/ui-script" ]
+    [ ! -L "$WT/node_modules/.bin/ui-script" ]
+    [ ! -e "$WT/node_modules/.pnpm" ]
+}
+
+@test "node_modules in folders that are ignored or not on the branch aren't linked" {
+    make_installed_repo
+    package "$ROOT/dist/node_modules/foo"
+    package "$ROOT/old/node_modules/foo"
+    new_worktree
+    [ -d "$WT/node_modules" ]
+    [ ! -e "$WT/dist" ]
+    [ ! -e "$WT/old" ]
+}
+
+@test "with a .worktree-setup nothing is linked" {
+    make_installed_repo
+    printf '#!/bin/sh\n' >"$ROOT/.worktree-setup"
+    chmod +x "$ROOT/.worktree-setup"
+    new_worktree
+    [ -d "$WT" ]
+    [ ! -e "$WT/node_modules" ]
+}
+
 # --- removal: _do_remove deletes worktree and prunes a merged branch -------
 
 @test "_do_remove removes the worktree and deletes the (merged) branch" {
