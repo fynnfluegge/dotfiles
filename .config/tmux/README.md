@@ -195,7 +195,7 @@ worktree's code.
 | --- | ------ |
 | `prefix + Ctrl-s` | Save all sessions, windows and panes (tmux-resurrect), plus the running agent sessions |
 | `prefix + Ctrl-r` | Restore them after a tmux restart, and resume each agent's conversation in its own window |
-| `prefix + S` | Save only the agent sessions, right now |
+| `prefix + S` | Another key to save, the same as `prefix + Ctrl-s` |
 
 tmux-resurrect only brings back the layout. claude-tmux-resurrect hooks into its save
 and restore so every Claude conversation comes back too, in the right session and
