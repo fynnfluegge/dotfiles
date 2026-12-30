@@ -23,13 +23,16 @@
 #
 # Worktrees are created next to the repo, in <repo>.worktrees/<branch>
 # (branch slashes become dashes). New branches start from origin's default branch.
+# Their node_modules link to the packages installed in the main checkout.
 #
 # Optional files in the repo root:
 #   .worktreeinclude  gitignored files to copy into new worktrees, one git pathspec
 #                     per line, e.g. "apps/web/.env*" (default when missing: .env*)
-#   .worktree-setup   executable, run in the new window's shell pane (e.g. pnpm install).
-#                     $TMUX_WT_MAIN is set to the main checkout, so it can share deps:
-#                       ln -s "$TMUX_WT_MAIN/node_modules" node_modules
+#   .worktree-setup   executable, run in the new window's shell pane (e.g. pod install),
+#                     after node_modules were linked. $TMUX_WT_MAIN is set to the main
+#                     checkout. To copy node_modules instead of linking them:
+#                       rm -rf node_modules
+#                       cp -cR "$TMUX_WT_MAIN/node_modules" node_modules  # Linux: cp -R
 #
 # Environment:
 #   TMUX_WT_ROOT    put worktrees in $TMUX_WT_ROOT/<repo>/<branch> instead
@@ -185,6 +188,53 @@ copy_includes() { # copy gitignored files (.worktreeinclude, default .env*) into
     return 0
 }
 
+link_node_modules() { # share the main checkout's installed packages with a new worktree
+    local root=$1 dest=$2 dir n=0
+    while IFS= read -r -d '' dir; do
+        dir=${dir%/}
+        # git lists every ignored folder, but doesn't look inside them
+        case $dir in node_modules | */node_modules) ;; *) continue ;; esac
+        # this branch may not have the folder it belongs to
+        [ -d "$dest/$(dirname "$dir")" ] && [ ! -e "$dest/$dir" ] || continue
+        link_packages "$root" "$root/$dir" "$dest/$dir" && n=$((n + 1))
+    done < <(git -C "$root" ls-files -z --others --ignored --exclude-standard --directory)
+    [ $n -gt 0 ] && echo "linked $n node_modules folder(s) from $root"
+    return 0
+}
+
+# Make <dest> a real folder with a link to each package in <src>. A single link for the
+# whole folder would be simpler, but then: packages of a monorepo load the main checkout's
+# code, pnpm and yarn install into the main checkout, and an ignore rule "node_modules/"
+# doesn't match (so git won't remove the worktree). Dotfiles are the package managers' own
+# records and caches, which each worktree has to keep for itself.
+link_packages() { # link_packages <root> <src> <dest>
+    local root=$1 src=$2 dest=$3 pkg script shared=() own=() scripts=()
+    mkdir -p "$dest" || return 1
+    for pkg in "$src"/*; do
+        [ -d "$pkg" ] || continue
+        case ${pkg##*/} in @*) link_packages "$root" "$pkg" "$dest/${pkg##*/}"; continue ;; esac
+        if [ -L "$pkg" ]; then
+            case $(cd "$pkg" && pwd -P) in
+                */node_modules/*) ;;                    # pnpm: links into its own store
+                "$root"/*) own+=("$pkg"); continue ;;   # package of this monorepo
+            esac
+        fi
+        shared+=("$pkg")
+    done
+    if [ -d "$src/.bin" ]; then
+        own+=("$src/.bin")
+        # pnpm's commands are scripts. Those that start a file in its store only work from
+        # the main checkout, because the store is there.
+        while IFS= read -r script; do
+            scripts+=("$script")
+        done < <(find "$src/.bin" -type f -exec grep -l 'exec .*/\.pnpm/' {} +)
+    fi
+    [ ${#shared[@]} -eq 0 ] || ln -s "${shared[@]}" "$dest/" || return 1
+    # copied links are relative, so they lead to the worktree's own files
+    [ ${#own[@]} -eq 0 ] || cp -RP "${own[@]}" "$dest/" || return 1
+    [ ${#scripts[@]} -eq 0 ] || ln -sf "${scripts[@]}" "$dest/.bin/"
+}
+
 # --- tmux helpers ------------------------------------------------------------
 
 window_for() { # id of a window showing worktree <path>: tagged, then exact cwd, then subdir
@@ -240,8 +290,7 @@ open_window() { # open_window <path> <name> <agent> [setup-root] [prompt]
     shell_pane=$(tmux split-window -h -d -l 35% -t "$agent_pane" -c "$path" -P -F '#{pane_id}')
 
     # .worktree-setup: committed in the worktree, or kept untracked in the main checkout.
-    # TMUX_WT_MAIN points at the main checkout so setup can e.g. symlink node_modules:
-    #   ln -s "$TMUX_WT_MAIN/node_modules" node_modules
+    # TMUX_WT_MAIN points at the main checkout so setup can e.g. copy node_modules from it.
     if [ -n "$setup_root" ]; then
         if [ -x "$path/.worktree-setup" ]; then
             setup="./.worktree-setup"
@@ -407,6 +456,7 @@ cmd_new() {
     [ $? -eq 0 ] || die "$(tail -1 <<<"$err")"
 
     copy_includes "$root" "$path"
+    link_node_modules "$root" "$path"
     open_window "$path" "$winname" "$agent" "$root"
 }
 

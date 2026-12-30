@@ -31,7 +31,7 @@ suite sources them to call individual functions directly.
 
 | Area | File |
 | --- | --- |
-| Branch resolution, unique naming, worktree create/remove, nothing lost on remove | `test_worktree.bats` |
+| Branch resolution, unique naming, worktree create/remove, linked `node_modules`, nothing lost on remove | `test_worktree.bats` |
 | save: capture / skip-empty / backfill empty+stale / codex / no-dup / quit agents / unrestored snapshot | `test_session_save.bats` |
 | restore: targeting by session+window+pane, shell check, re-run, stale-check, re-tag, codex, menu marks | `test_session_restore.bats` |
 | migrate: dry-run plan, recorded session, recency guess, skip-tagged, no-op | `test_session_migrate.bats` |
