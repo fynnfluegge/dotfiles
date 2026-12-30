@@ -37,7 +37,7 @@ The tmux config in [`.config/tmux`](.config/tmux) comes with:
 
 - a searchable shortcuts popup (`prefix + h`) and a session finder (`prefix + f`)
 - git worktree windows for running coding agents in parallel (`prefix + w`, `g`, `X`)
-- **[claude-tmux-resurrect](.config/tmux/CLAUDE-TMUX-RESURRECT.md)**: running Claude
+- **[claude-tmux-resurrect](https://github.com/fynnfluegge/claude-tmux-resurrect)**: running Claude
   conversations come back in their own sessions and windows after a tmux restart
 
 All keymaps and features are in the **[tmux README](.config/tmux/README.md)**.

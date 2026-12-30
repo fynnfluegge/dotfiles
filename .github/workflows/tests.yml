@@ -5,18 +5,16 @@ on:
     branches: ["**"]
     paths:
       - ".config/tmux/**"
-      - ".claude/skills/tmux-session-tag/**"
       - ".github/workflows/tests.yml"
   pull_request:
     paths:
       - ".config/tmux/**"
-      - ".claude/skills/tmux-session-tag/**"
       - ".github/workflows/tests.yml"
   workflow_dispatch: {}
 
 jobs:
   bats:
-    name: tmux worktree / agent-session tests
+    name: tmux worktree tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -30,12 +28,7 @@ jobs:
         run: |
           for f in \
             .config/tmux/tmux-worktree \
-            .config/tmux/tmux-agent-lib \
-            .config/tmux/tmux-shortcuts \
-            .config/tmux/tmux-session-save \
-            .config/tmux/tmux-session-restore \
-            .config/tmux/tmux-session-migrate \
-            .claude/skills/tmux-session-tag/scripts/tag-pane.sh; do
+            .config/tmux/tmux-shortcuts; do
             echo "bash -n $f"
             bash -n "$f"
           done

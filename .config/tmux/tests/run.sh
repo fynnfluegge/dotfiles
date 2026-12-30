@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run the tmux-worktree / agent-session test suite.
+# Run the tmux-worktree test suite.
 #
 #   tests/run.sh            run everything
 #   tests/run.sh test_worktree   run one file (with or without .bats)
