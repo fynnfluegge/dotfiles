@@ -173,6 +173,7 @@ worktree's code.
 
   ```sh
   #!/bin/sh
+  rm -rf node_modules # only deletes the links
   # -c (macOS only) shares the disk space with the original; on Linux use cp -R
   cp -cR "$TMUX_WT_MAIN/node_modules" node_modules
   ```
@@ -182,8 +183,8 @@ worktree's code.
 - `.worktreeinclude`: gitignored files to copy into each new worktree, one git pathspec
   per line (for example `apps/web/.env*`). Without the file, `.env*` is copied.
 - `.worktree-setup`: an executable that runs in the new window's shell pane, for
-  example `pnpm install`. `$TMUX_WT_MAIN` points to the main checkout. With this file
-  `node_modules` aren't linked, because the script takes care of them.
+  example to run `pod install`. It runs after `node_modules` were linked, and
+  `$TMUX_WT_MAIN` points to the main checkout.
 
 **Environment:** `TMUX_WT_AGENTS` sets the agents to offer (default `claude,codex`);
 `TMUX_WT_AGENT` always starts that agent and skips the picker (`shell` for none).

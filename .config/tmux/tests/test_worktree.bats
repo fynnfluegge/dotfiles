@@ -198,13 +198,25 @@ new_worktree() { # worktree $WT on branch experiment, off the branch of the main
     [ ! -e "$WT/old" ]
 }
 
-@test "with a .worktree-setup nothing is linked" {
+@test "without node_modules in the main checkout nothing is linked" {
     make_installed_repo
-    printf '#!/bin/sh\n' >"$ROOT/.worktree-setup"
+    rm -rf "$ROOT/node_modules" "$ROOT/webapp/node_modules"
+    new_worktree
+    [ -d "$WT/webapp" ]
+    [ ! -e "$WT/node_modules" ]
+    [ ! -e "$WT/webapp/node_modules" ]
+}
+
+@test "a .worktree-setup can replace the links with a copy" {
+    make_installed_repo
+    printf '#!/bin/sh\nrm -rf node_modules\ncp -R "$TMUX_WT_MAIN/node_modules" node_modules\n' >"$ROOT/.worktree-setup"
     chmod +x "$ROOT/.worktree-setup"
     new_worktree
-    [ -d "$WT" ]
-    [ ! -e "$WT/node_modules" ]
+    [ -L "$WT/node_modules/foo" ]
+    (cd "$WT" && TMUX_WT_MAIN="$ROOT" "$ROOT/.worktree-setup")
+    [ -f "$WT/node_modules/foo/package.json" ]
+    [ ! -L "$WT/node_modules/foo" ]
+    [ -f "$ROOT/node_modules/foo/package.json" ]
 }
 
 # --- removal: _do_remove deletes worktree and prunes a merged branch -------

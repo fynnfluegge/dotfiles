@@ -28,9 +28,10 @@
 # Optional files in the repo root:
 #   .worktreeinclude  gitignored files to copy into new worktrees, one git pathspec
 #                     per line, e.g. "apps/web/.env*" (default when missing: .env*)
-#   .worktree-setup   executable, run in the new window's shell pane (e.g. pnpm install).
-#                     With this file node_modules aren't linked: the script takes care of
-#                     them. $TMUX_WT_MAIN is set to the main checkout, e.g. to copy them:
+#   .worktree-setup   executable, run in the new window's shell pane (e.g. pod install),
+#                     after node_modules were linked. $TMUX_WT_MAIN is set to the main
+#                     checkout. To copy node_modules instead of linking them:
+#                       rm -rf node_modules
 #                       cp -cR "$TMUX_WT_MAIN/node_modules" node_modules  # Linux: cp -R
 #
 # Environment:
@@ -189,9 +190,6 @@ copy_includes() { # copy gitignored files (.worktreeinclude, default .env*) into
 
 link_node_modules() { # share the main checkout's installed packages with a new worktree
     local root=$1 dest=$2 dir n=0
-    # a .worktree-setup takes care of the dependencies itself
-    if [ -x "$dest/.worktree-setup" ] || [ -x "$root/.worktree-setup" ]; then return 0; fi
-
     while IFS= read -r -d '' dir; do
         dir=${dir%/}
         # git lists every ignored folder, but doesn't look inside them
