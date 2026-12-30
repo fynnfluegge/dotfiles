@@ -24,6 +24,14 @@
 !.config/tmux/tests
 !.config/tmux/tests/**
 
+# Link to the Claude Code hook of the claude-tmux-resurrect tmux plugin. Lives in
+# the skills dir so it auto-loads every session with no per-machine setup.
+!.claude
+.claude/*
+!.claude/skills
+.claude/skills/*
+!.claude/skills/tmux-session-tag
+
 !.config/vscode
 .config/vscode/*
 !.config/vscode/settings.json

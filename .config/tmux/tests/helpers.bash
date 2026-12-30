@@ -6,9 +6,11 @@
 #    relative to the test file so this works both in-repo and when the dotfiles
 #    are checked out at an arbitrary path (e.g. CI), not only when $HOME is the
 #    repo root.
-#  - Each test gets an isolated $TEST_TMP: a throwaway git repo, a fake HOME, and a
-#    stub bin dir prepended to PATH, so `tmux` is captured instead of touching your
-#    real server.
+#  - Each test gets an isolated $TEST_TMP: a throwaway git repo, a fake HOME for
+#    ~/.claude/projects, and a stub bin dir prepended to PATH so `tmux`, `claude`
+#    and friends are captured instead of touching your real environment.
+#  - tmux is stubbed by a recording script that logs calls and answers a few
+#    queries from fixture files, so the worktree logic can run headless.
 
 # .config/tmux (parent of tests/). BATS_TEST_DIRNAME is the dir of the .bats file.
 SCRIPTS="$(cd "${BATS_TEST_DIRNAME:-$(dirname "${BASH_SOURCE[0]}")}/.." && pwd)"
@@ -20,8 +22,10 @@ setup_sandbox() {
     STUB_BIN="$TEST_TMP/bin"
     FAKE_HOME="$TEST_TMP/home"
     TMUX_LOG="$TEST_TMP/tmux-calls.log"
-    mkdir -p "$STUB_BIN" "$FAKE_HOME"
+    PANES_FIXTURE="$TEST_TMP/panes.tsv"      # what the tmux stub returns for list-panes -a
+    mkdir -p "$STUB_BIN" "$FAKE_HOME/.claude/projects"
     : >"$TMUX_LOG"
+    : >"$PANES_FIXTURE"
     PATH="$STUB_BIN:$PATH"
     install_tmux_stub
 }
@@ -54,13 +58,29 @@ make_repo() {
 }
 
 # --- tmux stub -------------------------------------------------------------
-# Records every call and returns success.
+# Records every call. Answers `list-panes -a -F <fmt>` from $PANES_FIXTURE, and
+# `set-option -p` by appending to a per-pane options file so tests can read tags
+# back. Everything else is logged and returns success.
 install_tmux_stub() {
     cat >"$STUB_BIN/tmux" <<STUB
 #!/usr/bin/env bash
 echo "\$*" >>"$TMUX_LOG"
 case "\$1" in
-    new-window|new-session) echo %99 ;;   # -P -F '#{pane_id}'
+    list-panes)
+        # emit the fixture verbatim (tests craft it to match the -F they expect)
+        cat "$PANES_FIXTURE" 2>/dev/null ;;
+    set-option)
+        # record tag writes: set-option -p -t <pane> <opt> <val>
+        shift
+        printf '%s\n' "set-option \$*" >>"$TEST_TMP/setopts.log" ;;
+    display-message)
+        case "\$*" in *start_time*) cat "$TEST_TMP/server_start" 2>/dev/null ;; esac ;;
+    show-options)
+        cat "$TEST_TMP/pane_session" 2>/dev/null ;;
+    new-window|new-session)
+        echo %99 ;;   # -P -F '#{pane_id}'
+    run-shell|has-session|select-window|switch-client|kill-window|list-windows)
+        : ;;  # succeed quietly
 esac
 exit 0
 STUB

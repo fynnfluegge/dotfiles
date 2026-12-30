@@ -32,7 +32,7 @@ runs it on the first start, so there's nothing to install by hand.
 | [catppuccin-tmux](https://github.com/dreamsofcode-io/catppuccin-tmux) | Theme (mocha) and status bar |
 | [tmux-yank](https://github.com/tmux-plugins/tmux-yank) | Copying to the system clipboard |
 | [tmux-resurrect](https://github.com/tmux-plugins/tmux-resurrect) | Saving and restoring sessions, windows and panes |
-| [claude-tmux-resurrect](https://github.com/fynnfluegge/claude-tmux-resurrect) | Saving and restoring the running Claude and Codex sessions |
+| [claude-tmux-resurrect](https://github.com/fynnfluegge/claude-tmux-resurrect) | Bringing running Claude and Codex sessions back with them |
 | [tmux-cheatsheet](https://github.com/james1236/tmux-cheatsheet) | Cheat sheet of all key bindings on `prefix + ?` (needs Python 3.6+) |
 
 ## Keymaps
@@ -195,14 +195,15 @@ worktree's code.
 | --- | ------ |
 | `prefix + Ctrl-s` | Save all sessions, windows and panes (tmux-resurrect), plus the running agent sessions |
 | `prefix + Ctrl-r` | Restore them after a tmux restart, and resume each agent's conversation in its own window |
-| `prefix + S` | Another key to save, the same as `prefix + Ctrl-s` |
+| `prefix + S` | Save only the agent sessions, right now |
 
 tmux-resurrect only brings back the layout. claude-tmux-resurrect hooks into its save
 and restore so every Claude conversation comes back too, in the right session and
 window, even when several agents work in the same folder. Nothing is saved
 automatically: press `prefix + Ctrl-s` before you quit tmux or restart your machine.
 
-For what restore does in detail, the options and the limitations, see
+For how panes are tagged, how restore finds the right window, moving sessions that were
+already running, and the limitations, see
 **[claude-tmux-resurrect](https://github.com/fynnfluegge/claude-tmux-resurrect)**.
 
 ## Other settings
@@ -215,7 +216,7 @@ For what restore does in detail, the options and the limitations, see
 
 ## Tests
 
-The scripts have bats tests in [`tests/`](tests/README.md), with `tmux` stubbed so they
-never touch a real tmux server. Run them with
+The scripts have bats tests in [`tests/`](tests/README.md), with `tmux` and `ps`
+stubbed so they never touch a real tmux server. Run them with
 `bats ~/.config/tmux/tests/`. CI runs them whenever a push or pull request changes
 the tmux files.

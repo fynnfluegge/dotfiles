@@ -121,6 +121,10 @@ alias c="clear"
 [ -f $HOME/.zcustomaliases ] && source $HOME/.zcustomaliases
 [ -f $HOME/.zshcustom ] && source $HOME/.zshcustom
 
+# claude session tagging for tmux-session-save/restore is handled by the
+# SessionStart hook of the tmux-session-tag plugin (.claude/skills/tmux-session-tag),
+# which records the exact session id for every start/resume/continue.
+
 # Added by Antigravity CLI installer
 export PATH="$HOME/.local/bin:$PATH"
 
