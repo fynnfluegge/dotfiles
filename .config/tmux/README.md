@@ -2,7 +2,7 @@
 
 A vi-style tmux setup with a Catppuccin theme, a searchable shortcuts popup, git
 worktree windows for running coding agents in parallel, and
-**[claude-tmux-resurrect](CLAUDE-TMUX-RESURRECT.md)**, which brings running Claude
+**[claude-tmux-resurrect](https://github.com/fynnfluegge/claude-tmux-resurrect)**, which brings running Claude
 conversations back after a tmux restart.
 
 The prefix is the tmux default, `Ctrl-b`: `prefix + c` means press `Ctrl-b`, let go,
@@ -18,7 +18,6 @@ common ones and runs the one you pick.
 | `tmux-shortcuts` | Shortcuts popup (`prefix + h`) |
 | `tmux-session-finder` | Session finder popup (`prefix + f`) |
 | `tmux-worktree` | Worktree windows (`prefix + w`, `g`, `X`) |
-| `tmux-session-save`, `tmux-session-restore`, `tmux-session-migrate`, `tmux-agent-lib` | Agent-session save and restore, see [claude-tmux-resurrect](CLAUDE-TMUX-RESURRECT.md) |
 | `tests/` | bats tests for the scripts, see [tests/README.md](tests/README.md) |
 
 ## Plugins
@@ -33,6 +32,7 @@ runs it on the first start, so there's nothing to install by hand.
 | [catppuccin-tmux](https://github.com/dreamsofcode-io/catppuccin-tmux) | Theme (mocha) and status bar |
 | [tmux-yank](https://github.com/tmux-plugins/tmux-yank) | Copying to the system clipboard |
 | [tmux-resurrect](https://github.com/tmux-plugins/tmux-resurrect) | Saving and restoring sessions, windows and panes |
+| [claude-tmux-resurrect](https://github.com/fynnfluegge/claude-tmux-resurrect) | Bringing running Claude and Codex sessions back with them |
 | [tmux-cheatsheet](https://github.com/james1236/tmux-cheatsheet) | Cheat sheet of all key bindings on `prefix + ?` (needs Python 3.6+) |
 
 ## Keymaps
@@ -204,7 +204,7 @@ automatically: press `prefix + Ctrl-s` before you quit tmux or restart your mach
 
 For how panes are tagged, how restore finds the right window, moving sessions that were
 already running, and the limitations, see
-**[claude-tmux-resurrect](CLAUDE-TMUX-RESURRECT.md)**.
+**[claude-tmux-resurrect](https://github.com/fynnfluegge/claude-tmux-resurrect)**.
 
 ## Other settings
 

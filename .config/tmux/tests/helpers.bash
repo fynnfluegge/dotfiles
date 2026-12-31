@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Shared helpers for the tmux-worktree / agent-session test suite.
+# Shared helpers for the tmux-worktree test suite.
 #
 # Strategy:
 #  - SCRIPTS points at the scripts under test (the dir ABOVE tests/), resolved
@@ -10,14 +10,10 @@
 #    ~/.claude/projects, and a stub bin dir prepended to PATH so `tmux`, `claude`
 #    and friends are captured instead of touching your real environment.
 #  - tmux is stubbed by a recording script that logs calls and answers a few
-#    queries from fixture files, so save/restore/migrate logic can run headless.
+#    queries from fixture files, so the worktree logic can run headless.
 
 # .config/tmux (parent of tests/). BATS_TEST_DIRNAME is the dir of the .bats file.
 SCRIPTS="$(cd "${BATS_TEST_DIRNAME:-$(dirname "${BASH_SOURCE[0]}")}/.." && pwd)"
-# repo root = two levels above .config/tmux, i.e. the dotfiles checkout root.
-REPO_ROOT="$(cd "$SCRIPTS/../.." && pwd)"
-# the tmux-session-tag plugin hook, resolved from the repo root (not $HOME).
-HOOK_SCRIPT="$REPO_ROOT/.claude/skills/tmux-session-tag/scripts/tag-pane.sh"
 
 # --- isolation -------------------------------------------------------------
 
@@ -32,7 +28,6 @@ setup_sandbox() {
     : >"$PANES_FIXTURE"
     PATH="$STUB_BIN:$PATH"
     install_tmux_stub
-    install_ps_stub
 }
 
 teardown_sandbox() {
@@ -91,44 +86,6 @@ exit 0
 STUB
     chmod +x "$STUB_BIN/tmux"
 }
-
-# --- ps stub ---------------------------------------------------------------
-# With fixture rows (agent_proc) it answers the scripts' `ps -A -o pid=,tty=,etime=,args=`.
-# Otherwise it passes through to the real ps, but cuts the process tree at the bats
-# process, so the result doesn't depend on whether the suite itself runs under claude.
-install_ps_stub() {
-    PROCS_FIXTURE="$TEST_TMP/procs"
-    cat >"$STUB_BIN/ps" <<STUB
-#!/usr/bin/env bash
-case "\$*" in
-    *tty=*) cat "$PROCS_FIXTURE" 2>/dev/null ;;
-    *) /bin/ps "\$@" | awk -v cut=$$ '\$1 == cut { \$2 = 1 } { print }' ;;
-esac
-STUB
-    chmod +x "$STUB_BIN/ps"
-}
-agent_proc() { # <tty> <etime> <args>; the pid is 1000 + the number in the tty
-    printf '%s %s %s %s\n' "$((1000 + ${1#ttys}))" "$1" "$2" "$3" >>"$PROCS_FIXTURE"
-}
-session_record() { # <pid> <id>: what claude writes for a running process
-    mkdir -p "$FAKE_HOME/.claude/sessions"
-    printf '{"pid":%s,"sessionId":"%s","cwd":"/x","startedAt":1}' "$1" "$2" \
-        >"$FAKE_HOME/.claude/sessions/$1.json"
-}
-
-# --- fake claude transcripts ----------------------------------------------
-# create ~/.claude/projects/<enc>/<id>.jsonl under FAKE_HOME for a given cwd.
-# enc mirrors claude: everything but letters and digits -> '-'.
-make_transcript() { # <cwd> <id> [mtime_touch]
-    local cwd=$1 id=$2 enc dir
-    enc=$(printf '%s' "$cwd" | sed 's/[^a-zA-Z0-9]/-/g')
-    dir="$FAKE_HOME/.claude/projects/$enc"
-    mkdir -p "$dir"
-    printf '{"type":"test"}\n' >"$dir/$id.jsonl"
-}
-
-# run a script under the fake HOME so transcript lookups hit the sandbox
-with_fake_home() { HOME="$FAKE_HOME" "$@"; }
 
 # Assert that grep finds nothing. Use this, not `! grep`: bats ignores the result of a
 # negated command unless it is the last one of the test.
